@@ -404,3 +404,49 @@ def test_a_new_patient_table_is_detected(app):
         tables = list(_db.metadata.tables.values()) + new
         assert ex.uncovered_tables(tables) == {
             "patient_notes_new", "owner_link_new", "card_comment_new"}
+
+
+# --- record's extract contract (record.pdhc/app/extract/contract.py), found
+# failing in production 2026-11-30: a duplicate item id in `identity` and a list
+# as `fhir` in `contacts` made record reject eps's whole part.
+
+def _contract_errors(body):
+    errs = []
+    for si, s in enumerate(body["sections"]):
+        seen = set()
+        for ii, it in enumerate(s["items"]):
+            if it["id"] in seen:
+                errs.append(f"sections[{si}].items[{ii}].id {it['id']} twice ({s['key']})")
+            seen.add(it["id"])
+            for vi, v in enumerate(it["versions"]):
+                if v.get("fhir") is not None and not isinstance(v["fhir"], dict):
+                    errs.append(f"sections[{si}].items[{ii}].versions[{vi}].fhir not an object ({s['key']})")
+    return errs
+
+
+def test_the_extract_meets_records_contract(body):
+    assert _contract_errors(body) == []
+
+
+def test_contact_versions_are_patient_fragments(body):
+    (item,) = _sec(body, "contacts")["items"]
+    f = item["versions"][0]["fhir"]
+    assert f["resourceType"] == "Patient" and f["contact"][0]["name"]["text"] == "Anna Tolvansson"
+    assert PNR not in str(f)
+
+
+def test_patient_whose_fhir_id_is_its_guid_gets_distinct_item_ids(api, db, full):
+    pa = db.session.get(PatientIndex, uuid.UUID(full["pa"]))
+    old = pa.resource_id
+    for r in db.session.query(FhirResource).filter_by(resource_type="Patient", resource_id=old):
+        r.resource_id = str(pa.guid)
+    pa.resource_id = str(pa.guid)
+    db.session.commit()
+    r = api.get(X(full["pa"]), headers=H("su"))
+    assert r.status_code == 200
+    body = r.get_json()
+    ident = _sec(body, "identity")["items"]
+    assert [i["resource_type"] for i in ident] == ["Patient", "PatientIndex"]
+    assert ident[0]["id"] == str(pa.guid) and ident[1]["id"] != str(pa.guid)
+    assert ident[1]["versions"][0]["row"]["guid"] == str(pa.guid)
+    assert _contract_errors(body) == []

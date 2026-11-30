@@ -55,6 +55,7 @@ transport error can quote a URL.
 from __future__ import annotations
 
 import copy
+import uuid
 from datetime import datetime, timezone
 from typing import Iterable
 
@@ -169,6 +170,10 @@ def _d(dt) -> str:
 
 def _s(v) -> str | None:
     return str(v) if v is not None else None
+
+
+#: Namespace for the patient_index item id (uuid5 of the patient guid).
+_INDEX_NS = uuid.UUID("5b0a6f1e-2c4d-5e8f-9a1b-1064e0000001")
 
 
 def _author(guid=None, name=None, role=None) -> dict | None:
@@ -415,7 +420,11 @@ def _identity(pi: PatientIndex, patient_versions: list[FhirResource]) -> dict:
              f"EHDS sekundäranvändning avböjd {'ja' if pi.ehds_opt_out else 'nej'}",
              f"kvalitetsregister avböjt {'ja' if pi.quality_registry_opt_out else 'nej'}",
              f"forskningssamtycken {len(pi.consented_research_projects or [])}"]
-    items.append(_item("PatientIndex", pi.guid, [_version(
+    # The register row gets its own id: the Patient resource above usually
+    # carries the same guid as its FHIR id, and the extract contract wants one
+    # id per item within a section (record keys its selection on it). The
+    # guid itself stays in `row`. Deterministic, so two extracts agree.
+    items.append(_item("PatientIndex", uuid.uuid5(_INDEX_NS, str(pi.guid)), [_version(
         1, event_time=None, recorded_at=pi.created_at, author=None,
         status="active" if pi.is_active else "inactive",
         summary_sv="eps patientregister: " + ", ".join(flags), fhir=None, row=d,
@@ -434,7 +443,11 @@ def _contacts(patient_versions: list[FhirResource]) -> dict:
         vs = [_version(r.version_id, event_time=None, recorded_at=r.created_at, author=None,
                        status=r.status,
                        summary_sv=_contact_summary((r.resource_json or {}).get("contact") or []),
-                       fhir=redact_personnummer((r.resource_json or {}).get("contact") or []))
+                       # The contract wants an object: a Patient fragment
+                       # carrying only this version's contact list.
+                       fhir={"resourceType": "Patient", "id": r.resource_id,
+                             "contact": redact_personnummer(
+                                 (r.resource_json or {}).get("contact") or [])})
               for r in patient_versions]
         items.append(_item("Patient.contact", patient_versions[-1].resource_id, vs))
     return _section(
