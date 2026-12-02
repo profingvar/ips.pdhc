@@ -1359,6 +1359,33 @@ def conditions_sync_from_cdr(guid):
     return jsonify({"patient_guid": str(patient.guid), **counts})
 
 
+@bp.route("/<guid>/patient-reported/sync-from-cdr", methods=["POST"])
+@require_auth_or_care_bearer
+def patient_reported_sync_from_cdr(guid):
+    """#1070 part 2: bring what care ENDORSED of this patient's own answers
+    (allergies, warnings, medication, ...) onto the card, NOW.
+
+    dashboard.pdhc calls it right after a review decision, with the
+    clinician's own bearer. Like `/conditions/sync-from-cdr` the request
+    carries no content: eps re-reads the endorsement rows from the CDR with its
+    own key. Gated like the card (`_summary_reader_patient`).
+    """
+    from app.services import cdr_condition_sync as sync
+
+    patient, refused = _summary_reader_patient(guid)
+    if refused is not None:
+        return refused
+    actor = (getattr(g, "access_blob", None) or {}).get("email") or "api-key"
+    try:
+        counts = sync.sync_patient_reported(str(patient.guid), trigger=f"api:{actor}"[:120])
+    except sync.CdrSyncNotConfigured as exc:
+        return jsonify({"error": "cdr_sync_not_configured", "message": str(exc)}), 503
+    except sync.CdrSyncUnavailable as exc:
+        db.session.rollback()
+        return jsonify({"error": "cdr_unavailable", "message": str(exc)}), 502
+    return jsonify({"patient_guid": str(patient.guid), **counts})
+
+
 @bp.route("/<guid>/euips-header", methods=["GET"])
 @require_auth
 def euips_header_status(guid):

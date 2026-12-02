@@ -267,6 +267,22 @@ def create_app(config_name: str | None = None) -> Flask:
             raise SystemExit(f"CDR UNAVAILABLE: {exc}") from None
         click.echo("sync-conditions-from-cdr " + " ".join(f"{k}={v}" for k, v in c.items()))
 
+    @app.cli.command("sync-patient-reported-from-cdr")
+    def _sync_patient_reported_from_cdr_cli():  # noqa: D401
+        """#1070: derive every patient's ENDORSED answers from the CDRs (cron).
+
+        The safety net behind dashboard's immediate call. Idempotent; prints
+        counts only. Unconfigured -> exit by name.
+        """
+        from app.services import cdr_condition_sync as sync
+        try:
+            c = sync.sweep_patient_reported(trigger="cron")
+        except sync.CdrSyncNotConfigured as exc:
+            raise SystemExit(f"NOT CONFIGURED: {exc}") from None
+        except sync.CdrSyncUnavailable as exc:
+            raise SystemExit(f"CDR UNAVAILABLE: {exc}") from None
+        click.echo("sync-patient-reported-from-cdr " + " ".join(f"{k}={v}" for k, v in c.items()))
+
     @app.cli.command("derive-conditions-from-cdr")
     @click.argument("path")
     @click.option("--apply", "do_apply", is_flag=True, default=False,

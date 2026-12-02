@@ -203,3 +203,112 @@ def sweep(*, trigger: str = "cron") -> dict:
             for k, v in c.items():
                 total[k] += v
     return total
+
+
+# ---------------------------------------------------------------------------
+# #1070 part 2: what the patient reported AND CARE ENDORSED (#1044/#1049) --
+# allergies, warnings, medication, history, ... -- reaches the card the same
+# way. Source: the CDR's endorsement rows (cdr1's /api/v1/reviews/
+# eps-endorsements, the rows `flask export-eps-endorsements` used to write to
+# a file). Derivation: `cdr_patient_reported_derivation.plan`, unchanged.
+#
+#     EPS_ENDORSEMENT_CDRS   comma list of name=base_url (cdr1=https://cdr.pdhc.se)
+#     EPS_CDR_SERVICE_KEY    the same key; each listed CDR holds it as
+#                            EPS_PDHC_SERVICE_KEY
+# ---------------------------------------------------------------------------
+
+def endorsement_cdrs() -> list[tuple[str, str]]:
+    out = []
+    for part in (env_value("ENDORSEMENT_CDRS") or "").split(","):
+        name, sep, url = part.strip().partition("=")
+        url = url.strip().rstrip("/")
+        if sep and name.strip() and url.startswith(("https://", "http://")):
+            out.append((name.strip(), url))
+    return out
+
+
+def endorsements_configured() -> bool:
+    return bool(endorsement_cdrs()) and bool(_key())
+
+
+def fetch_endorsements(base: str, patient_guid: str | None = None) -> list[dict]:
+    params = {"patient": patient_guid} if patient_guid else {}
+    return list(_get(f"{base}/api/v1/reviews/eps-endorsements", params).get("rows") or [])
+
+
+def apply_patient_reported(rows: list[dict], patient_guid: str, *, trigger: str) -> dict:
+    """Derive ONE patient's endorsement rows into the EPS. Commits.
+    Only this patient's derived resources are compared, so nothing of another
+    patient can be retired or reported orphaned. A refused plan (the derivation
+    found a broken record) writes nothing for this patient and is logged."""
+    from app.services import cdr_patient_reported_derivation as prd
+    from app.services.audit_service import log_event
+    from app.services.fhir_service import create_resource, retire_resource, update_resource
+
+    counts = {"created": 0, "updated": 0, "retired": 0, "skipped": 0}
+    pg = uuid.UUID(patient_guid)
+    q = (db.session.query(FhirResource)
+         .filter(FhirResource.resource_type.in_(prd.DERIVED_TYPES),
+                 FhirResource.patient_guid == pg))
+    current = {r.resource_id: r.resource_json for r in q.filter_by(status="active")}
+    retired = {rid for (rid,) in q.filter_by(status=prd.RETIRED)
+               .with_entities(FhirResource.resource_id)} - set(current)
+    mine = [r for r in rows if str(r.get("patient_guid")) == patient_guid]
+    try:
+        changes, _report = prd.plan(mine, current, retired)
+    except ValueError as exc:
+        counts["skipped"] = len(mine)
+        log.warning("#1070 patient-reported derivation refused for a patient: %s", exc)
+        log_event("patient_reported_derive_skipped", patient_guid=pg,
+                  detail={"reason": str(exc)[:300], "trigger": trigger})
+        db.session.commit()
+        return counts
+    for action, rtype, rid, _pg, js in changes:
+        if action == "update":
+            done = update_resource(rtype, rid, js)
+        elif action == "retire":
+            done = retire_resource(rtype, rid)
+        else:
+            done = create_resource(rtype, js, patient_guid=pg)
+        if done is None:
+            counts["skipped"] += 1
+            continue
+        counts[{"create": "created", "update": "updated", "retire": "retired"}[action]] += 1
+        log_event("patient_reported_derived_from_cdr", patient_guid=pg, resource_type=rtype,
+                  detail={"action": action, "eps_id": rid, "trigger": trigger})
+    db.session.commit()
+    return counts
+
+
+def sync_patient_reported(patient_guid: str, *, trigger: str) -> dict:
+    if not endorsements_configured():
+        raise CdrSyncNotConfigured("EPS_ENDORSEMENT_CDRS / EPS_CDR_SERVICE_KEY unset")
+    rows = []
+    for _cdr, base in endorsement_cdrs():
+        rows.extend(fetch_endorsements(base, patient_guid))
+    return apply_patient_reported(rows, patient_guid, trigger=trigger)
+
+
+def sweep_patient_reported(*, trigger: str = "cron") -> dict:
+    from app.models.patient_index import PatientIndex
+
+    if not endorsements_configured():
+        raise CdrSyncNotConfigured("EPS_ENDORSEMENT_CDRS / EPS_CDR_SERVICE_KEY unset")
+    rows = []
+    for _cdr, base in endorsement_cdrs():
+        rows.extend(fetch_endorsements(base))
+    total = {"patients": 0, "unknown_patients": 0, "created": 0, "updated": 0,
+             "retired": 0, "skipped": 0}
+    for pg in dict.fromkeys(str(r.get("patient_guid")) for r in rows):
+        try:
+            known = db.session.query(PatientIndex).filter_by(
+                guid=uuid.UUID(pg)).first() is not None
+        except ValueError:
+            known = False
+        if not known:
+            total["unknown_patients"] += 1
+            continue
+        total["patients"] += 1
+        for k, v in apply_patient_reported(rows, pg, trigger=trigger).items():
+            total[k] += v
+    return total
