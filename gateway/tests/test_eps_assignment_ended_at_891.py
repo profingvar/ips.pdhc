@@ -182,6 +182,17 @@ class TestTheRosterHonoursIt:
         assert "Arkivsson" not in names and "Aktivsson" in names, names
 
 
+    def test_include_archived_returns_them_marked(self, client, db):
+        """Only for a caller that lists patients from ANOTHER source too (the
+        dashboard's cdr1 rows) and must drop the archived ones."""
+        p, c = _seed_patient(db, family="Arkivsson2"), _clinic(db)
+        p.archived_at = NOW
+        db.session.add(PatientClinicAssignment(patient_guid=p.guid, clinic_guid=c.guid))
+        db.session.commit()
+        rows = client.get(f"/api/v1/clinics/{c.guid}/patients?include_archived=true").get_json()
+        assert [r["archived_at"] is not None for r in rows if r["family_name"] == "Arkivsson2"] == [True]
+
+
 class TestTheInventoryRecordsEverySite:
     """These two tests asserted the three AUTHORISATION paths were still HELD,
     which was true for as long as #891 was the latest word. #899(b) flipped

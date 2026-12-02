@@ -182,10 +182,15 @@ def list_clinic_patients(guid):
         .filter(PatientIndex.is_active.is_(True))
         # Operator 2026-12-02: an ARCHIVED patient is not on the roster
         # (dashboard's patient list and sim's cohorts both read it).
-        .filter(PatientIndex.archived_at.is_(None))
         .order_by(PatientIndex.family_name, PatientIndex.given_name)
-        .all()
     )
+    # Operator 2026-12-02: an archived patient is not current for care and is
+    # on no patient list. `?include_archived=true` returns them too (each row
+    # carries `archived_at`) so a caller that ALSO lists patients from another
+    # source (dashboard's cdr1 rows) can drop them; nothing else asks for it.
+    if (request.args.get("include_archived") or "").lower() != "true":
+        patients = patients.filter(PatientIndex.archived_at.is_(None))
+    patients = patients.all()
     if blob is not None:
         # A person read a roster of names and personnummer: one audit row
         # (who, which clinic, how many). Never the names or numbers.

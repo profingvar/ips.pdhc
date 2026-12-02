@@ -177,6 +177,11 @@ def search_patients(
 ) -> list[PatientIndex]:
     """Search patient index."""
     query = db.session.query(PatientIndex).filter_by(is_active=True)
+    # Operator 2026-12-02: archived patients are on no patient list. An exact
+    # identifier lookup still finds them, so a duplicate cannot be created
+    # for a personnummer that is archived (register-at-unit refuses those).
+    if not identifier:
+        query = query.filter(PatientIndex.archived_at.is_(None))
 
     if identifier:
         query = query.filter(PatientIndex.identifier_value == identifier)
