@@ -152,7 +152,7 @@ _STATUS = {
     "intended": "planerad", "not-taken": "ej tagen", "final": "slutlig",
     "preliminary": "preliminär", "amended": "ändrad",
     "entered-in-error": "felregistrerad", "not-done": "ej utförd",
-    "in-progress": "pågående", "recorded": "registrerad",
+    "in-progress": "pågående", "recorded": "registrerad", "refuted": "avfärdad",
 }
 
 _SYSTEM = {
@@ -469,7 +469,8 @@ def _resource_prov(ids: _Ids, title: str, e: dict, records: dict) -> dict:
     sb = e.get("set_by")
     if sb and (sb.get("name") or sb.get("reference")):
         # Operator 2026-12-02: the card says WHO set the diagnosis, first.
-        origin = [{"text": "Diagnosen ställd", "who": sb.get("name") or sb.get("reference"),
+        text = "Diagnosen ställd" if rtype == "Condition" else "Registrerad"
+        origin = [{"text": text, "who": sb.get("name") or sb.get("reference"),
                    "at": stamp(sb.get("at"))}] + origin
     return _p(ids, title, stored, origin, version_history(versions, audits))
 
@@ -729,6 +730,11 @@ def build(patient: dict, *, units: Iterable[dict] = (),
             continue
         for e in s.get("entries") or []:
             if (e.get("resource_type") or "Condition") == "Condition":
+                # Operator 2026-12-02: a diagnosis marked entered-in-error
+                # never applied; it leaves the card (its history stays in the
+                # CDR and eps). A refuted one stays, shown as "avfärdad".
+                if (e.get("status") or "").lower() == "entered-in-error":
+                    continue
                 diagnoses.append(_diagnosis_view(ids, e, records))
     diagnoses.sort(key=lambda d: 0 if d["active"] else 1)
 

@@ -101,6 +101,11 @@ def _date(rj: dict) -> str | None:
 
 
 def _status(rj: dict) -> str | None:
+    # Operator 2026-12-02: a diagnosis marked entered-in-error or refuted keeps
+    # its clinicalStatus; the verification is what says it does not apply.
+    vs = _concept(rj.get("verificationStatus"))[1] if rj.get("verificationStatus") else None
+    if vs in ("entered-in-error", "refuted"):
+        return vs
     cs = rj.get("clinicalStatus")
     if cs:
         return _concept(cs)[1] or _concept(cs)[0]
@@ -171,15 +176,27 @@ def entry(row) -> dict:
         "provenance": _endorsement(rj),
         # Operator 2026-12-02: who set a diagnosis (R5 participant, author
         # first). None when the resource does not say.
-        "set_by": _set_by(rj) if row.resource_type == "Condition" else None,
+        "set_by": _set_by(rj, row.resource_type),
         "onset": rj.get("onsetDateTime") or (rj.get("onsetPeriod") or {}).get("start"),
         "abatement": rj.get("abatementDateTime") or (rj.get("abatementPeriod") or {}).get("start"),
     }
 
 
-def _set_by(rj: dict) -> dict | None:
+def _set_by(rj: dict, rtype: str) -> dict | None:
+    """Who set it: a Condition's or an AllergyIntolerance's R5 participant
+    (author first), a Flag's `author` (operator 2026-12-02)."""
     from app.services.cdr_condition_derivation import set_by
-    return set_by(rj)
+    if rtype in ("Condition", "AllergyIntolerance"):
+        sb = set_by(rj)
+        if sb and rtype == "AllergyIntolerance" and not sb.get("at"):
+            sb["at"] = rj.get("recordedDate")
+        return sb
+    if rtype == "Flag":
+        a = rj.get("author") or {}
+        if a.get("display") or a.get("reference"):
+            return {"name": a.get("display"), "reference": a.get("reference"),
+                    "at": (rj.get("period") or {}).get("start")}
+    return None
 
 
 def _endorsement(rj: dict) -> dict | None:

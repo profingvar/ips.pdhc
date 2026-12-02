@@ -207,3 +207,33 @@ def test_a_different_recorder_is_kept_as_the_enterer():
     parts = der.participants({"asserter": DOC, "recorder": clerk})
     assert [p["function"]["coding"][0]["code"] for p in parts] == ["author", "enterer"]
     assert der.set_by({"participant": parts, "recordedDate": "2026-12-02"})["name"] == "Dr Doris Diagnos"
+
+
+# ── operator 2026-12-02: "Hur tar jag bort en diagnos som inte gäller?" ──
+
+def _card_dx(auth_on, h, pg):
+    card = auth_on.get(f"/api/v1/patients/{pg}/patientkort", headers=h).get_json()["patientkort"]
+    return {d["display"]: d for d in card["diagnoses"]}
+
+
+def test_entered_in_error_leaves_the_card_and_ended_shows_as_ended(auth_on, db, world, cdr):
+    p = world["p"]
+    c = _icd11_condition(p.guid)
+    cdr["store"][str(p.guid)] = [c]
+    h = _reader(db, world["a"])
+    auth_on.post(_sync_url(p.guid), headers=h)
+    assert _card_dx(auth_on, h, p.guid)["Diabetes mellitus typ 2"]["active"] is True
+    # ended (läkt): a new version, still on the card but not active
+    ended = dict(c, clinicalStatus={"coding": [{"code": "resolved"}]},
+                 abatementDateTime="2026-12-02T12:00:00+00:00")
+    cdr["store"][str(p.guid)] = [ended]
+    auth_on.post(_sync_url(p.guid), headers=h)
+    d = _card_dx(auth_on, h, p.guid)["Diabetes mellitus typ 2"]
+    assert d["active"] is False and d["status_text"] == "läkt"
+    # entered in error: gone from the card, history kept
+    err = dict(c, verificationStatus={"coding": [{"code": "entered-in-error"}]})
+    cdr["store"][str(p.guid)] = [err]
+    auth_on.post(_sync_url(p.guid), headers=h)
+    assert "Diabetes mellitus typ 2" not in _card_dx(auth_on, h, p.guid)
+    assert db.session.query(FhirResource).filter_by(
+        resource_type="Condition", resource_id=der.eps_id_for(c["id"])).count() == 3

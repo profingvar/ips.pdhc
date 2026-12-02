@@ -1386,6 +1386,33 @@ def patient_reported_sync_from_cdr(guid):
     return jsonify({"patient_guid": str(patient.guid), **counts})
 
 
+@bp.route("/<guid>/alerts/sync-from-cdr", methods=["POST"])
+@require_auth_or_care_bearer
+def alerts_sync_from_cdr(guid):
+    """Operator 2026-12-02: alert information (allergies, medical alerts) is
+    changed in ONE place, the CDR; bring this patient's EPS copy up to it NOW.
+
+    dashboard.pdhc calls it right after writing to the CDR, with the
+    clinician's own bearer. The request carries no content: eps re-reads the
+    patient's AllergyIntolerance and Flag rows with its own read-only key
+    (`cdr_alert_sync`). Gated like the card (`_summary_reader_patient`).
+    """
+    from app.services import cdr_alert_sync as sync
+
+    patient, refused = _summary_reader_patient(guid)
+    if refused is not None:
+        return refused
+    actor = (getattr(g, "access_blob", None) or {}).get("email") or "api-key"
+    try:
+        counts = sync.sync_patient(str(patient.guid), trigger=f"api:{actor}"[:120])
+    except sync.NotConfigured as exc:
+        return jsonify({"error": "cdr_sync_not_configured", "message": str(exc)}), 503
+    except sync.Unavailable as exc:
+        db.session.rollback()
+        return jsonify({"error": "cdr_unavailable", "message": str(exc)}), 502
+    return jsonify({"patient_guid": str(patient.guid), **counts})
+
+
 @bp.route("/<guid>/euips-header", methods=["GET"])
 @require_auth
 def euips_header_status(guid):

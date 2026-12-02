@@ -282,6 +282,28 @@ def create_app(config_name: str | None = None) -> Flask:
         except sync.CdrSyncUnavailable as exc:
             raise SystemExit(f"CDR UNAVAILABLE: {exc}") from None
         click.echo("sync-patient-reported-from-cdr " + " ".join(f"{k}={v}" for k, v in c.items()))
+        # Operator 2026-12-02: alert information rides on this cron line (same
+        # CDR, same key), so no crontab change is needed. Its own failure is
+        # reported on its own line and never hides the line above.
+        from app.services import cdr_alert_sync as alerts
+        try:
+            a = alerts.sweep(trigger="cron")
+            click.echo("sync-alerts-from-cdr " + " ".join(f"{k}={v}" for k, v in a.items()))
+        except (alerts.NotConfigured, alerts.Unavailable) as exc:
+            click.echo(f"sync-alerts-from-cdr FAILED: {type(exc).__name__}: {exc}")
+
+    @app.cli.command("sync-alerts-from-cdr")
+    def _sync_alerts_from_cdr_cli():  # noqa: D401
+        """Operator 2026-12-02: derive every patient's alert information
+        (AllergyIntolerance, Flag) from the CDR. Idempotent; counts only."""
+        from app.services import cdr_alert_sync as alerts
+        try:
+            a = alerts.sweep(trigger="cli")
+        except alerts.NotConfigured as exc:
+            raise SystemExit(f"NOT CONFIGURED: {exc}") from None
+        except alerts.Unavailable as exc:
+            raise SystemExit(f"CDR UNAVAILABLE: {exc}") from None
+        click.echo("sync-alerts-from-cdr " + " ".join(f"{k}={v}" for k, v in a.items()))
 
     @app.cli.command("derive-conditions-from-cdr")
     @click.argument("path")

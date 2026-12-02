@@ -1,0 +1,131 @@
+"""Operator 2026-12-02: alert information (allergies, medical alerts) is
+changed in ONE place -- the CDR, through the journal -- and every change is
+logged there; the EPS and the cards follow it automatically.
+
+The CDR is faked at the httpx boundary so the real sync, derivation, endpoint,
+gate and card run. Synthetic data only."""
+from __future__ import annotations
+
+import uuid
+
+import httpx
+import pytest
+
+from app.models.audit_log import AuditLog
+from app.models.fhir_resource import FhirResource
+from app.services import cdr_alert_sync as alerts
+from app.services import cdr_condition_sync as base_sync
+from tests.test_patientkort_api import _reader, auth_on, world  # noqa: F401
+
+KEY = "test-eps-cdr-key-alerts"
+BASE = "https://cdr1.test"
+DOC = {"reference": "Practitioner/0d0c0000-0000-4000-8000-000000001202",
+       "display": "Dr Doris Diagnos"}
+
+
+@pytest.fixture
+def cdr(monkeypatch):
+    monkeypatch.setenv("EPS_ENDORSEMENT_CDRS", f"cdr1={BASE}")
+    monkeypatch.delenv("EPS_ALERT_CDRS", raising=False)
+    monkeypatch.setenv("EPS_CDR_SERVICE_KEY", KEY)
+    store: dict[str, dict[str, list[dict]]] = {"AllergyIntolerance": {}, "Flag": {}}
+
+    def fake_get(url, params=None, headers=None, timeout=None):
+        if headers.get("X-Service-Key") != KEY or headers.get("X-Source-Service") != "eps.pdhc":
+            return httpx.Response(401, json={})
+        for t in store:
+            if url == f"{BASE}/api/v1/fhir/{t}":
+                ents = [{"resource": r} for r in store[t].get(params["patient"], [])]
+                return httpx.Response(200, json={"resourceType": "Bundle", "entry": ents})
+        if url == f"{BASE}/api/v1/fhir/events":
+            pats = list(store.get(params["resource_type"], {}))
+            evs = [{"seq": i + 1, "patient_guid": pg} for i, pg in enumerate(pats)
+                   if i + 1 > int(params["since"])]
+            return httpx.Response(200, json={"events": evs,
+                                             "next_since": evs[-1]["seq"] if evs else params["since"]})
+        return httpx.Response(404, json={})
+
+    monkeypatch.setattr(base_sync.httpx, "get", fake_get)
+    return store
+
+
+def _allergy(pid, status="active", gid=None):
+    return {"resourceType": "AllergyIntolerance", "id": gid or str(uuid.uuid4()),
+            "subject": {"reference": f"Patient/{pid}"},
+            "clinicalStatus": {"coding": [{"code": status}]},
+            "category": ["medication"], "criticality": "high",
+            "code": {"text": "Penicillin"}, "recordedDate": "2026-12-02T10:00:00+00:00",
+            "participant": [{"function": {"coding": [{"code": "author"}]}, "actor": DOC}]}
+
+
+def _flag(pid, status="active", gid=None):
+    return {"resourceType": "Flag", "id": gid or str(uuid.uuid4()), "status": status,
+            "subject": {"reference": f"Patient/{pid}"},
+            "code": {"text": "Bärare av MRSA"}, "author": DOC,
+            "period": {"start": "2026-12-02T10:00:00+00:00"}}
+
+
+def _eps(db, pg, rtype):
+    return [r.resource_json for r in db.session.query(FhirResource).filter_by(
+        resource_type=rtype, status="active", patient_guid=pg)]
+
+
+def _url(g):
+    return f"/api/v1/patients/{g}/alerts/sync-from-cdr"
+
+
+def test_dashboards_call_brings_allergy_and_alert_onto_the_card(auth_on, db, world, cdr):
+    p = world["p"]
+    cdr["AllergyIntolerance"][str(p.guid)] = [_allergy(p.guid)]
+    cdr["Flag"][str(p.guid)] = [_flag(p.guid)]
+    h = _reader(db, world["a"])
+    r = auth_on.post(_url(p.guid), headers=h)
+    assert r.status_code == 200, r.get_data(as_text=True)
+    assert r.get_json()["created"] == 2
+    a = _eps(db, p.guid, "AllergyIntolerance")[0]
+    assert a["patient"] == {"reference": f"Patient/{p.guid}"} and "subject" not in a
+    assert a["identifier"][0]["system"] == "https://cdr.pdhc.se/fhir/AllergyIntolerance"
+    card = auth_on.get(f"/api/v1/patients/{p.guid}/patientkort", headers=h).get_json()["patientkort"]
+    entries = {e["display"]: e for s in card["sections"] for e in s.get("entries") or []}
+    assert {"Penicillin", "Bärare av MRSA"} <= set(entries)
+    for name in ("Penicillin", "Bärare av MRSA"):
+        first = entries[name]["prov"]["origin"][0]
+        assert first["text"] == "Registrerad" and first["who"] == "Dr Doris Diagnos"
+    assert AuditLog.query.filter_by(event_type="alert_derived_from_cdr").count() == 2
+
+
+def test_an_ended_alert_becomes_a_new_version_and_a_rerun_changes_nothing(auth_on, db, world, cdr):
+    p = world["p"]
+    gid = str(uuid.uuid4())
+    cdr["Flag"][str(p.guid)] = [_flag(p.guid, gid=gid)]
+    h = _reader(db, world["a"])
+    auth_on.post(_url(p.guid), headers=h)
+    cdr["Flag"][str(p.guid)] = [_flag(p.guid, "inactive", gid=gid)]
+    assert auth_on.post(_url(p.guid), headers=h).get_json()["updated"] == 1
+    assert _eps(db, p.guid, "Flag")[0]["status"] == "inactive"
+    versions = db.session.query(FhirResource).filter_by(
+        resource_type="Flag", resource_id=alerts.eps_id_for("Flag", gid)).count()
+    assert versions == 2                       # the old version is kept
+    assert auth_on.post(_url(p.guid), headers=h).get_json()["unchanged"] == 1
+
+
+def test_the_sweep_finds_patients_in_the_feed_and_skips_strangers(db, world, cdr):
+    p = world["p"]
+    cdr["AllergyIntolerance"][str(p.guid)] = [_allergy(p.guid)]
+    cdr["Flag"][str(uuid.uuid4())] = [_flag(uuid.uuid4())]
+    c = alerts.sweep()
+    assert (c["patients"], c["unknown_patients"], c["created"]) == (1, 1, 1)
+
+
+def test_a_patient_generated_row_is_never_a_source(db, world, cdr):
+    p = world["p"]
+    cdr["Flag"][str(p.guid)] = [dict(_flag(p.guid), data_origin="patient_generated")]
+    c = alerts.sync_patient(str(p.guid), trigger="test")
+    assert (c["created"], c["skipped"]) == (0, 1)
+
+
+def test_unconfigured_is_refused_by_name(auth_on, db, world, monkeypatch):
+    for k in ("EPS_ALERT_CDRS", "EPS_ENDORSEMENT_CDRS", "IPS_ALERT_CDRS", "IPS_ENDORSEMENT_CDRS"):
+        monkeypatch.delenv(k, raising=False)
+    r = auth_on.post(_url(world["p"].guid), headers=_reader(db, world["a"]))
+    assert r.status_code == 503 and r.get_json()["error"] == "cdr_sync_not_configured"
