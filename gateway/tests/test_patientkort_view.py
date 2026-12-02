@@ -385,3 +385,61 @@ def test_personnummer_only_in_the_card_field(client, seeded):
     assert all("Historik" in pop for pop in pops)
     assert all(PNR not in pop for pop in pops)
     assert card.count(PNR) == 1
+
+
+# ── the AUTHOR, visible on the card (operator 2026-12-02) ───────────────
+
+DOC = {"reference": "Practitioner/0d0c0000-0000-4000-8000-0000000012bb", "display": "Dr Doris"}
+
+
+class TestAuthorVisible:
+    @pytest.mark.parametrize("rtype,rj,at", [
+        ("Flag", {"author": DOC, "period": {"start": "2026-12-01"}}, "2026-12-01"),
+        ("AllergyIntolerance", {"recordedDate": "2026-12-02", "participant": [
+            {"function": {"coding": [{"code": "author"}]}, "actor": DOC}]}, "2026-12-02"),
+        ("MedicationStatement", {"informationSource": [DOC], "dateAsserted": "2026-12-03"},
+         "2026-12-03"),
+        ("Immunization", {"informationSource": {"reference": DOC},
+                          "occurrenceDateTime": "2026-10-01"}, "2026-10-01"),
+        ("Procedure", {"recorder": DOC, "recorded": "2026-12-04"}, "2026-12-04"),
+        ("DeviceUsage", {"informationSource": DOC, "dateAsserted": "2026-12-05"}, "2026-12-05"),
+    ])
+    def test_set_by_reads_every_card_type(self, rtype, rj, at):
+        from app.services.euips_summary import _set_by
+        assert _set_by(rj, rtype) == {"name": "Dr Doris", "reference": DOC["reference"], "at": at}
+
+    def test_a_patient_informant_is_not_a_care_author(self):
+        from app.services.euips_summary import _set_by
+        assert _set_by({"informationSource": [{"reference": "Patient/x"}]},
+                       "MedicationStatement") is None
+
+    def test_chip_and_entry_carry_the_name_only(self):
+        sb = {"name": "Dr Doris", "reference": DOC["reference"], "at": "2026-12-01"}
+        dx = _entry(set_by=sb)
+        med = _entry(rtype="MedicationStatement", display="Waran", set_by=sb)
+        anon = _entry(rtype="MedicationStatement", display="Alvedon",
+                      set_by={"name": None, "reference": DOC["reference"]})
+        v = pk.build(_patient(), sections=_sections(problems=[dx], medications=[med, anon]),
+                     today=TODAY)
+        assert v["diagnoses"][0]["by"] == "Dr Doris"
+        by = {e["display"]: e["by"] for s in v["sections"] for e in s["entries"]}
+        assert by == {"Waran": "Dr Doris", "Alvedon": None}   # a bare guid never on the line
+
+    def test_entered_in_error_leaves_the_section(self):
+        bad = _entry(rtype="Immunization", display="Fel vaccin", status="entered-in-error")
+        ok = _entry(rtype="Immunization", display="Stelkramp", status="completed")
+        v = pk.build(_patient(), sections=_sections(immunisations=[bad, ok]), today=TODAY)
+        sec = next(s for s in v["sections"] if s["key"] == "immunisations")
+        assert [e["display"] for e in sec["entries"]] == ["Stelkramp"]
+
+    def test_the_template_shows_the_name_visibly(self, app):
+        from flask import render_template
+        sb = {"name": "Dr Doris", "reference": DOC["reference"], "at": "2026-12-01"}
+        v = pk.build(_patient(), sections=_sections(
+            problems=[_entry(set_by=sb)],
+            medications=[_entry(rtype="MedicationStatement", display="Waran", set_by=sb)]),
+            today=TODAY)
+        with app.test_request_context():
+            html = render_template("_patientkort.html", pk=v)
+        assert '<span class="pk-chip-by">· Dr Doris</span>' in html
+        assert '<span class="pk-by">· Dr Doris</span>' in html

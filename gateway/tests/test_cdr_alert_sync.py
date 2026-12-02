@@ -28,11 +28,17 @@ def cdr(monkeypatch):
     monkeypatch.setenv("EPS_ENDORSEMENT_CDRS", f"cdr1={BASE}")
     monkeypatch.delenv("EPS_ALERT_CDRS", raising=False)
     monkeypatch.setenv("EPS_CDR_SERVICE_KEY", KEY)
-    store: dict[str, dict[str, list[dict]]] = {"AllergyIntolerance": {}, "Flag": {}}
+    store: dict[str, dict[str, list[dict]]] = {t: {} for t in alerts.TYPES}
+    #: types this fake CDR answers 404 for (a cdr1 not yet extended)
+    store_not_served: set = set()
 
     def fake_get(url, params=None, headers=None, timeout=None):
         if headers.get("X-Service-Key") != KEY or headers.get("X-Source-Service") != "eps.pdhc":
             return httpx.Response(401, json={})
+        if any(url == f"{BASE}/api/v1/fhir/{t}" for t in store_not_served) or (
+                url == f"{BASE}/api/v1/fhir/events"
+                and params.get("resource_type") in store_not_served):
+            return httpx.Response(404, json={})
         for t in store:
             if url == f"{BASE}/api/v1/fhir/{t}":
                 ents = [{"resource": r} for r in store[t].get(params["patient"], [])]
@@ -46,6 +52,7 @@ def cdr(monkeypatch):
         return httpx.Response(404, json={})
 
     monkeypatch.setattr(base_sync.httpx, "get", fake_get)
+    store["_not_served"] = store_not_served
     return store
 
 
@@ -129,3 +136,91 @@ def test_unconfigured_is_refused_by_name(auth_on, db, world, monkeypatch):
         monkeypatch.delenv(k, raising=False)
     r = auth_on.post(_url(world["p"].guid), headers=_reader(db, world["a"]))
     assert r.status_code == 503 and r.get_json()["error"] == "cdr_sync_not_configured"
+
+
+# ── operator 2026-12-02, second request: every non-measurement section ──
+
+def _med(pid, gid=None):
+    return {"resourceType": "MedicationStatement", "id": gid or str(uuid.uuid4()),
+            "status": "recorded", "subject": {"reference": f"Patient/{pid}"},
+            "medication": {"concept": {"text": "Waran", "coding": [
+                {"system": "http://www.whocc.no/atc", "code": "B01AA03"}]}},
+            "effectivePeriod": {"start": "2026-11-01"}, "dosage": [{"text": "enl. ordination"}],
+            "dateAsserted": "2026-12-02T10:00:00+00:00", "informationSource": [DOC]}
+
+
+def _imm(pid, gid=None):
+    return {"resourceType": "Immunization", "id": gid or str(uuid.uuid4()),
+            "status": "completed", "subject": {"reference": f"Patient/{pid}"},
+            "patient": {"reference": f"Patient/{pid}"}, "vaccineCode": {"text": "Stelkramp"},
+            "occurrenceDateTime": "2026-10-01", "informationSource": {"reference": DOC}}
+
+
+def _proc(pid, gid=None):
+    return {"resourceType": "Procedure", "id": gid or str(uuid.uuid4()),
+            "status": "completed", "subject": {"reference": f"Patient/{pid}"},
+            "code": {"text": "Pacemakerinläggning"}, "occurrenceDateTime": "2026-09-01",
+            "recorded": "2026-12-02T10:00:00+00:00", "recorder": DOC}
+
+
+def _dev(pid, gid=None):
+    return {"resourceType": "DeviceUsage", "id": gid or str(uuid.uuid4()),
+            "status": "active", "subject": {"reference": f"Patient/{pid}"},
+            "patient": {"reference": f"Patient/{pid}"}, "device": {"concept": {"text": "Pacemaker"}},
+            "timingPeriod": {"start": "2026-09-01"}, "dateAsserted": "2026-12-02T10:00:00+00:00",
+            "informationSource": DOC}
+
+
+NEW = {"MedicationStatement": _med, "Immunization": _imm, "Procedure": _proc,
+       "DeviceUsage": _dev}
+
+
+def test_the_sync_covers_all_six_card_types():
+    assert set(alerts.TYPES) == {"AllergyIntolerance", "Flag", *NEW}
+
+
+@pytest.mark.parametrize("rtype", sorted(NEW))
+def test_derive_keeps_the_cdr_link_and_the_author(rtype):
+    pid = str(uuid.uuid4())
+    raw = NEW[rtype](pid)
+    out = alerts.derive(rtype, {"cdr": "cdr1", "guid": raw["id"], "patient_guid": pid,
+                                "raw_json": raw})
+    assert out["identifier"] == [{"system": f"https://cdr.pdhc.se/fhir/{rtype}",
+                                  "value": raw["id"], "assigner": {"display": "cdr1"}}]
+    field = {"MedicationStatement": "informationSource", "Immunization": "informationSource",
+             "Procedure": "recorder", "DeviceUsage": "informationSource"}[rtype]
+    assert out[field] == raw[field]               # name AND guid, as the CDR holds them
+    if rtype in ("Immunization", "DeviceUsage"):  # R5 `patient`, never `subject`
+        assert out["patient"] == {"reference": f"Patient/{pid}"} and "subject" not in out
+    else:
+        assert out["subject"] == {"reference": f"Patient/{pid}"}
+
+
+def test_the_new_types_reach_the_card_with_their_author_visible(auth_on, db, world, cdr):
+    p = world["p"]
+    for rtype, make in NEW.items():
+        cdr[rtype][str(p.guid)] = [make(p.guid)]
+    h = _reader(db, world["a"])
+    r = auth_on.post(_url(p.guid), headers=h)
+    assert r.get_json()["created"] == 4, r.get_json()
+    card = auth_on.get(f"/api/v1/patients/{p.guid}/patientkort", headers=h).get_json()["patientkort"]
+    entries = {e["display"]: e for s in card["sections"] for e in s.get("entries") or []}
+    for name in ("Waran", "Stelkramp", "Pacemakerinläggning", "Pacemaker"):
+        assert entries[name]["by"] == "Dr Doris Diagnos", name
+        first = entries[name]["prov"]["origin"][0]
+        assert first["who"] == "Dr Doris Diagnos", name
+
+
+def test_a_cdr_that_does_not_serve_a_new_type_yet_is_counted_not_fatal(db, world, cdr):
+    p = world["p"]
+    cdr["Flag"][str(p.guid)] = [_flag(p.guid)]
+    cdr["_not_served"].update({"Immunization", "DeviceUsage"})
+    c = alerts.sync_patient(str(p.guid), trigger="test")
+    assert (c["created"], c["types_not_served"]) == (1, 2)
+    assert alerts.sweep()["types_not_served"] == 2
+
+
+def test_a_404_on_the_original_alert_types_is_still_an_error(db, world, cdr):
+    cdr["_not_served"].add("Flag")
+    with pytest.raises(alerts.Unavailable):
+        alerts.sync_patient(str(world["p"].guid), trigger="test")

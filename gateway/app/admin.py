@@ -1050,16 +1050,34 @@ def docs_technical_download():
 #
 # Each kind of entry is changed where it LIVES, so the summary stays a
 # representation of one source:
-#   * alert information (AllergyIntolerance, Flag) -> written here, into the
-#     CDR (cdr_alert_write), every change a logged version; eps re-derives;
+#   * every non-measurement section of the card -- Varningar (Flag),
+#     Allergier (AllergyIntolerance), Läkemedel (MedicationStatement),
+#     Vaccinationer (Immunization), Åtgärder (Procedure), Implantat och
+#     hjälpmedel (DeviceUsage) -> written here, into the CDR
+#     (cdr_alert_write), every change a logged version naming its author by
+#     name AND guid; eps re-derives (operator 2026-12-02, second request);
 #   * diagnoses -> icd11.pdhc (it codes them into the CDR); a link;
-#   * everything else is shown read-only, with where it comes from.
+#   * Resultat and Vitalparametrar are measurements that arrive via care
+#     orders: shown read-only.
 # "Tillbaka" returns to the page that sent you (dashboard), but only to an
 # origin in SUMMARY_RETURN_ORIGINS -- never an open redirect.
 
 SUMMARY_RETURN_ORIGINS = ("https://dashboard.pdhc.se", "https://record.pdhc.se")
 EDIT_ROLES = frozenset({"doctor", "nurse"})
-_SUMMARY_TYPES = ("AllergyIntolerance", "Flag")
+_SUMMARY_TYPES = ("Flag", "AllergyIntolerance", "MedicationStatement", "Immunization",
+                  "Procedure", "DeviceUsage")
+#: (resource type, card section title, name label, name placeholder, code label,
+#:  date label) per editable section, in the card's order.
+_SUMMARY_SECTIONS = (
+    ("Flag", "Varningar", "Text", "t.ex. Bärare av MRSA", "SNOMED CT-kod", "Från"),
+    ("AllergyIntolerance", "Allergier och intoleranser", "Ämne", "t.ex. Penicillin",
+     "SNOMED CT-kod", "Debut"),
+    ("MedicationStatement", "Läkemedel", "Läkemedel", "t.ex. Waran 2,5 mg", "ATC-kod", "Insatt"),
+    ("Immunization", "Vaccinationer", "Vaccin", "t.ex. Stelkramp", "ATC-kod", "Datum"),
+    ("Procedure", "Åtgärder", "Åtgärd", "t.ex. Pacemakerinläggning", "SNOMED CT-kod", "Datum"),
+    ("DeviceUsage", "Implantat och hjälpmedel", "Implantat/hjälpmedel", "t.ex. Pacemaker",
+     "SNOMED CT-kod", "Från"),
+)
 _SV_ALERT_CAT = {"food": "föda", "medication": "läkemedel", "environment": "miljö",
                  "biologic": "biologiskt"}
 _SV_CRIT = {"low": "låg", "high": "hög", "unable-to-assess": "kan ej bedömas"}
@@ -1122,9 +1140,37 @@ def _summary_csrf_ok():
     return bool(a) and hmac.compare_digest(a, b)
 
 
+def _period_text(start, end):
+    a, b = (start or "")[:10], (end or "")[:10]
+    return f"{a}–{b}" if b else (f"från {a}" if a else "")
+
+
+def _summary_detail(rtype, rj):
+    """One short Swedish line describing the entry beyond its name."""
+    if rtype == "AllergyIntolerance":
+        return ", ".join(x for x in (
+            ", ".join(_SV_ALERT_CAT.get(c, c) for c in rj.get("category") or []),
+            ("kritikalitet " + _SV_CRIT.get(rj.get("criticality"), rj.get("criticality")))
+            if rj.get("criticality") else "") if x)
+    if rtype == "Flag":
+        cats = [c.get("code") for cc in rj.get("category") or [] for c in cc.get("coding") or []]
+        return ", ".join(_SV_FLAG_CAT.get(c, c) for c in cats if c)
+    if rtype == "MedicationStatement":
+        p = rj.get("effectivePeriod") or {}
+        dose = "; ".join(d.get("text") for d in rj.get("dosage") or [] if d.get("text"))
+        return ", ".join(x for x in (dose, _period_text(p.get("start") or rj.get("effectiveDateTime"),
+                                                        p.get("end"))) if x)
+    if rtype == "DeviceUsage":
+        p = rj.get("timingPeriod") or {}
+        return _period_text(p.get("start") or rj.get("timingDateTime"), p.get("end"))
+    return (rj.get("occurrenceDateTime") or "")[:10]
+
+
 def _alert_rows(guid):
-    """EPS alert rows split into (from the CDR, editable) and (not backed)."""
+    """EPS rows of the editable types split into (from the CDR, editable) and
+    (not backed by a CDR row)."""
     from app.services import cdr_alert_sync as sync
+    from app.services import cdr_alert_write as w
     from app.services.euips_summary import entry
     backed, other = [], []
     rows = db.session.query(FhirResource).filter(
@@ -1137,37 +1183,28 @@ def _alert_rows(guid):
         e = entry(r)
         e["display"] = e["display"] or (rj.get("code") or {}).get("text") or "—"
         e["cdr_guid"] = ident.get("value") if ident else None
-        if r.resource_type == "AllergyIntolerance":
-            e["detail"] = ", ".join(x for x in (
-                ", ".join(_SV_ALERT_CAT.get(c, c) for c in rj.get("category") or []),
-                ("kritikalitet " + _SV_CRIT.get(rj.get("criticality"), rj.get("criticality")))
-                if rj.get("criticality") else "") if x)
-            e["open"] = (e["status"] or "active") in ("active",)
-        else:
-            cats = [c.get("code") for cc in rj.get("category") or [] for c in cc.get("coding") or []]
-            e["detail"] = ", ".join(_SV_FLAG_CAT.get(c, c) for c in cats if c)
-            e["open"] = (rj.get("status") or "active") == "active"
+        e["detail"] = _summary_detail(r.resource_type, rj)
+        e["open"] = w.is_open(r.resource_type, rj)
+        e["error"] = (e.get("status") or "") == "entered-in-error"
         (backed if e["cdr_guid"] else other).append(e)
     key = lambda e: (not e["open"], e["display"].lower())  # noqa: E731
     return sorted(backed, key=key), sorted(other, key=key)
 
 
-def _other_sections(guid):
-    from app.services.euips_summary import entry
-    names = {"Condition": "Diagnoser", "MedicationStatement": "Läkemedel",
-             "Immunization": "Vaccinationer", "Procedure": "Åtgärder",
-             "Observation": "Observationer"}
-    out = {}
+def _measurement_sections(guid):
+    """Resultat and Vitalparametrar, read-only: measurements arrive via care
+    orders, not this page. Classified by the summary's own section rules."""
+    from app.services.euips_summary import compose
     rows = db.session.query(FhirResource).filter(
         FhirResource.patient_guid == guid, FhirResource.status == "active",
-        FhirResource.resource_type.in_(tuple(names))).all()
-    for r in rows:
-        e = entry(r)
-        if (e.get("status") or "") == "entered-in-error":
-            continue
-        out.setdefault(names[r.resource_type], []).append(e)
-    return [(n, sorted(out[n], key=lambda e: (e["display"] or "").lower()))
-            for n in names.values() if n in out]
+        FhirResource.resource_type.in_(("Observation", "DiagnosticReport"))).all()
+    by_key = {s["key"]: s for s in compose(rows)}
+    out = []
+    for key, title in (("diagnostic_results", "Resultat"), ("vital_signs", "Vitalparametrar")):
+        items = [e for e in (by_key.get(key) or {}).get("entries") or []
+                 if (e.get("status") or "") != "entered-in-error"]
+        out.append((title, sorted(items, key=lambda e: e.get("date") or "", reverse=True)[:20]))
+    return out
 
 
 @bp.route("/patients/<uuid:guid>/sammanfattning")
@@ -1187,7 +1224,8 @@ def summary_edit(guid):
     return render_template(
         "summary_edit.html", patient=patient, ret=ret, may=may, why=why,
         configured=w.is_configured(), backed=backed, other=other,
-        sections=_other_sections(guid), csrf=_summary_csrf(),
+        sections=_measurement_sections(guid), edit_sections=_SUMMARY_SECTIONS,
+        end_kind=w.END_KIND, csrf=_summary_csrf(),
         icd11_url=f"{icd11}/patient?patient={patient.guid}",
         alert_cats=_SV_ALERT_CAT, crits=_SV_CRIT, flag_cats=_SV_FLAG_CAT)
 
@@ -1212,23 +1250,33 @@ def summary_edit_alert(guid):
         flash("Patienten har ingen vårdenhet i eps; inget sparades.", "error")
         return back
     user = g.admin_user or {}
-    who = {"display": user.get("display_name") or user.get("email") or "okänd",
-           "reference": f"Practitioner/{user.get('user_guid')}"}
     rtype = request.form.get("resource_type")
     action = request.form.get("action")
     if rtype not in _SUMMARY_TYPES or action not in ("create", "end"):
         abort(400)
     pg = str(patient.guid)
+    f = request.form
     try:
         if action == "create":
+            # Operator 2026-12-02: every entry names its author, name AND guid.
+            who = w.author_of(user)
+            text, code, day = f.get("text", ""), f.get("code", ""), f.get("date", "")
             if rtype == "AllergyIntolerance":
-                body = w.allergy_body(pg, text=request.form.get("text", ""),
-                                      category=request.form.get("category", ""),
-                                      criticality=request.form.get("criticality", ""),
-                                      recorder=who)
+                body = w.allergy_body(pg, text=text, category=f.get("category", ""),
+                                      criticality=f.get("criticality", ""), recorder=who,
+                                      code=code, onset=day or None)
+            elif rtype == "Flag":
+                body = w.flag_body(pg, text=text, category=f.get("category", ""), author=who,
+                                   code=code, start=day or None)
+            elif rtype == "MedicationStatement":
+                body = w.medication_body(pg, text=text, author=who, code=code, start=day,
+                                         dosage=f.get("dosage", ""))
+            elif rtype == "Immunization":
+                body = w.immunization_body(pg, text=text, author=who, code=code, when=day)
+            elif rtype == "Procedure":
+                body = w.procedure_body(pg, text=text, author=who, code=code, when=day)
             else:
-                body = w.flag_body(pg, text=request.form.get("text", ""),
-                                   category=request.form.get("category", ""), author=who)
+                body = w.device_body(pg, text=text, author=who, code=code, start=day)
             cdr_guid = etag = None
         else:
             cdr_guid = request.form.get("cdr_guid") or ""
@@ -1259,5 +1307,8 @@ def summary_edit_alert(guid):
               detail={"action": action, "cdr_guid": cdr_guid, "sync": counts})
     db.session.commit()
     flash("Sparat i CDR. Sammanfattningen och patientkortet är uppdaterade."
-          if action == "create" else "Avslutad i CDR. Sammanfattningen är uppdaterad.", "success")
+          if action == "create" else
+          ("Markerad som felregistrerad i CDR. Sammanfattningen är uppdaterad."
+           if w.END_KIND.get(rtype) == "error"
+           else "Avslutad i CDR. Sammanfattningen är uppdaterad."), "success")
     return back

@@ -57,6 +57,11 @@ class CdrSyncUnavailable(RuntimeError):
     """A configured CDR did not answer, or answered with an error."""
 
 
+class CdrSyncNotServed(CdrSyncUnavailable):
+    """The CDR answered 404 for a collection: it does not serve that path.
+    A subclass, so every caller that catches CdrSyncUnavailable is unchanged."""
+
+
 def configured_cdrs() -> list[tuple[str, str]]:
     out = []
     for part in (env_value("CONDITION_CDRS") or "").split(","):
@@ -82,6 +87,8 @@ def _get(url: str, params: dict) -> dict:
         r = httpx.get(url, params=params, headers=headers, timeout=TIMEOUT)
     except httpx.HTTPError as exc:
         raise CdrSyncUnavailable(f"{url}: {type(exc).__name__}") from exc
+    if r.status_code == 404:
+        raise CdrSyncNotServed(f"{url}: HTTP 404")
     if r.status_code != 200:
         raise CdrSyncUnavailable(f"{url}: HTTP {r.status_code}")
     return r.json()

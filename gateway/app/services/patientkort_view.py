@@ -478,12 +478,20 @@ def _resource_prov(ids: _Ids, title: str, e: dict, records: dict) -> dict:
 # ── views ───────────────────────────────────────────────────────────────
 
 
+def author_name(e: dict) -> str | None:
+    """The author's NAME for the visible "· <namn>" (operator 2026-12-02).
+    Only a name: a bare reference/guid stays in the pop-out, never on the line."""
+    sb = e.get("set_by") or {}
+    name = str(sb.get("name") or "").strip()
+    return name or None
+
+
 def _entry_view(ids: _Ids, e: dict, section_title: str, records: dict) -> dict:
     d = to_date(e.get("date"))
     meta = [x for x in (_value_text(e), d.isoformat() if d else None,
                         status_text(e.get("status"))) if x]
     display = e.get("display") or e.get("code") or "Namnlös post"
-    return {"display": display, "meta": " · ".join(meta),
+    return {"display": display, "meta": " · ".join(meta), "by": author_name(e),
             "prov": _resource_prov(ids, f"{section_title}: {display}", e, records)}
 
 
@@ -501,6 +509,7 @@ def _diagnosis_view(ids: _Ids, e: dict, records: dict) -> dict:
         "cdr_backed": backed,
         "cdr_name": cdr_name,
         "date": d.isoformat() if d else None,
+        "by": author_name(e),
         "prov": _resource_prov(ids, "Diagnos: " + (e.get("display") or e.get("code") or "namnlös"),
                                e, records),
     }
@@ -510,7 +519,10 @@ def _section_view(ids: _Ids, key: str, title: str, s: dict | None,
                   records: dict) -> dict:
     s = s or {}
     status = s.get("status")
-    entries = ([_entry_view(ids, e, title, records) for e in (s.get("entries") or [])]
+    # An entry marked entered-in-error never applied: it leaves the card, as a
+    # diagnosis does (operator 2026-12-02, "Felregistrerad" on eps's edit page).
+    entries = ([_entry_view(ids, e, title, records) for e in (s.get("entries") or [])
+                if (e.get("status") or "").lower() != "entered-in-error"]
                if status == PRESENT else [])
     absent_text = None
     if status == EXPLICITLY_ABSENT:

@@ -3,11 +3,14 @@
     "Lägg in en knapp på Patientsammanfattning (ändra) som tar en till eps för
      ändring av olika poster i sammanfattningen. Och tillbaka."
 
-Alert information (AllergyIntolerance, Flag) has ONE writable home, the CDR
+Alert information (AllergyIntolerance, Flag) -- and since the operator's
+second request the same day, every non-measurement section of the card:
+MedicationStatement, Immunization, Procedure, DeviceUsage -- has ONE writable
+home, the CDR
 (`project_alert_info_single_source`). So eps's edit page never edits its own
 copy: it writes a new version through cdr1's journal door
 (`POST|PUT /api/v1/record/fhir/<type>`) with its OWN key, which cdr1 admits
-for these two types only (`record_write.WRITER_TYPES`), and then re-derives
+for these types only (`record_write.WRITER_TYPES`), and then re-derives
 the patient's alert rows at once (`cdr_alert_sync.sync_patient`). Every change
 is a logged CDR version plus an eps audit row; nothing is deleted -- ending an
 alert is a new INACTIVE version.
@@ -19,8 +22,9 @@ rather than offering forms that cannot save.
 """
 from __future__ import annotations
 
+import re
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import httpx
 
@@ -69,58 +73,233 @@ def _now() -> str:
 
 
 # ── pure: the FHIR body for a form ───────────────────────────────────────
+#
+# Operator 2026-12-02: every non-measurement section of the card is editable
+# here, and every entry names its AUTHOR with both name and guid ("Författaren
+# ... måste noteras ... både med namn och, eller i vart fall, med guiden").
+# Each type keeps the author where R5 puts it (AUTHOR_FIELD); `_set_by` in
+# euips_summary reads the same places back.
+
+PARTICIPANT_FUNCTION = "http://terminology.hl7.org/CodeSystem/provenance-participant-type"
+SNOMED = "http://snomed.info/sct"
+ATC = "http://www.whocc.no/atc"
+ADHERENCE = "http://hl7.org/fhir/CodeSystem/medication-statement-adherence"
+
+#: Where each type's author lives (R5), for the docs and the tests.
+AUTHOR_FIELD = {
+    "Flag": "author",
+    "AllergyIntolerance": "participant (function author)",
+    "MedicationStatement": "informationSource",
+    "Immunization": "informationSource",
+    "Procedure": "recorder",
+    "DeviceUsage": "informationSource",
+}
+#: The optional code's system per type ("SNOMED/ATC as fits").
+CODE_SYSTEM = {"Flag": SNOMED, "AllergyIntolerance": SNOMED, "MedicationStatement": ATC,
+               "Immunization": ATC, "Procedure": SNOMED, "DeviceUsage": SNOMED}
+#: Types R5 attaches to the patient with `patient` (and only that field).
+PATIENT_FIELD_TYPES = sync.PATIENT_FIELD_TYPES
+#: How a type is ended: a new version, never a delete.
+END_KIND = {"Flag": "end", "AllergyIntolerance": "end", "MedicationStatement": "end",
+            "DeviceUsage": "end", "Immunization": "error", "Procedure": "error"}
+
+_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-]{0,31}$")
+
+
+def author_of(user: dict | None) -> dict:
+    """The author Reference for the signed-in user: Practitioner/<guid> plus a
+    display name. No display name -> the e-mail is the display. Neither a guid
+    nor a name -> ValueError: an entry is never written without an author."""
+    user = user or {}
+    guid = str(user.get("user_guid") or "").strip()
+    name = (str(user.get("display_name") or "").strip()
+            or str(user.get("email") or "").strip())
+    if not guid and not name:
+        raise ValueError("inloggningen saknar både namn och användar-id, så författaren kan inte anges")
+    out = {}
+    if guid:
+        out["reference"] = f"Practitioner/{guid}"
+    out["display"] = name or guid
+    return out
+
+
+def _day(value: str | None) -> str:
+    """A form date (YYYY-MM-DD) or today; ValueError on anything else."""
+    v = (value or "").strip()
+    if not v:
+        return datetime.now(timezone.utc).date().isoformat()
+    try:
+        return date.fromisoformat(v).isoformat()
+    except ValueError:
+        raise ValueError(f"ogiltigt datum {v[:20]!r}") from None
+
+
+def concept(rtype: str, text: str, code: str | None = None) -> dict:
+    """{"text", "coding"?} from the form's name and optional code."""
+    t = (text or "").strip()
+    if not t:
+        raise ValueError("namn saknas")
+    out = {"text": t[:200]}
+    c = (code or "").strip()
+    if c:
+        if not _CODE_RE.match(c):
+            raise ValueError(f"ogiltig kod {c[:32]!r}")
+        out["coding"] = [{"system": CODE_SYSTEM[rtype], "code": c}]
+    return out
+
+
+def _base(rtype: str, patient_guid: str) -> dict:
+    ref = {"reference": f"Patient/{patient_guid}"}
+    # R5: these types name the patient in `patient` only; cdr1's door reads
+    # either field since 2026-12-02, so no non-R5 `subject` is sent.
+    field = "patient" if rtype in PATIENT_FIELD_TYPES else "subject"
+    return {"resourceType": rtype, field: dict(ref)}
+
 
 def allergy_body(patient_guid: str, *, text: str, category: str, criticality: str,
                  status: str = "active", recorded: str | None = None,
-                 recorder: dict | None = None) -> dict:
+                 recorder: dict | None = None, code: str | None = None,
+                 onset: str | None = None) -> dict:
     if not (text or "").strip():
         raise ValueError("ämne saknas")
-    body = {
-        "resourceType": "AllergyIntolerance",
-        "subject": {"reference": f"Patient/{patient_guid}"},
-        "patient": {"reference": f"Patient/{patient_guid}"},
+    body = _base("AllergyIntolerance", patient_guid)
+    body.update({
         "clinicalStatus": {"coding": [{"system": ALLERGY_CLINICAL, "code": status}]},
-        "code": {"text": text.strip()},
+        "code": concept("AllergyIntolerance", text, code),
         "recordedDate": recorded or _now(),
-    }
+    })
+    if onset:
+        body["onsetDateTime"] = _day(onset)
     if category in ALLERGY_CATEGORIES:
         body["category"] = [category]
     if criticality in CRITICALITIES:
         body["criticality"] = criticality
     if recorder:
-        body["participant"] = [{"function": {"text": "recorder"}, "actor": recorder}]
+        # R5 participant, function AUTHOR -- the code `set_by` looks for. It
+        # was `{"text": "recorder"}` before 2026-12-02, which no reader matched,
+        # so an allergy written here never showed who wrote it.
+        body["participant"] = [{"function": {"coding": [
+            {"system": PARTICIPANT_FUNCTION, "code": "author", "display": "Author"}]},
+            "actor": dict(recorder)}]
     return body
 
 
 def flag_body(patient_guid: str, *, text: str, category: str, status: str = "active",
               start: str | None = None, end: str | None = None,
-              author: dict | None = None) -> dict:
+              author: dict | None = None, code: str | None = None) -> dict:
     if not (text or "").strip():
         raise ValueError("text saknas")
-    period = {"start": start or _now()}
+    period = {"start": _day(start) if start else _now()}
     if end:
         period["end"] = end
-    body = {
-        "resourceType": "Flag", "status": status,
-        "subject": {"reference": f"Patient/{patient_guid}"},
-        "code": {"text": text.strip()}, "period": period,
-    }
+    body = _base("Flag", patient_guid)
+    body.update({"status": status, "code": concept("Flag", text, code), "period": period})
     if category in FLAG_CATEGORIES:
         body["category"] = [{"coding": [{"system": FLAG_CATEGORY, "code": category}]}]
     if author:
-        body["author"] = author
+        body["author"] = dict(author)
+    return body
+
+
+def medication_body(patient_guid: str, *, text: str, author: dict, code: str | None = None,
+                    start: str | None = None, dosage: str | None = None) -> dict:
+    """R5 MedicationStatement: status `recorded` (R5's only non-error status),
+    medication.concept, effectivePeriod.start, dosage text."""
+    body = _base("MedicationStatement", patient_guid)
+    body.update({"status": "recorded",
+                 "medication": {"concept": concept("MedicationStatement", text, code)},
+                 "effectivePeriod": {"start": _day(start)},
+                 "dateAsserted": _now(),
+                 "informationSource": [dict(author)]})
+    if (dosage or "").strip():
+        body["dosage"] = [{"text": dosage.strip()[:200]}]
+    return body
+
+
+def immunization_body(patient_guid: str, *, text: str, author: dict, code: str | None = None,
+                      when: str | None = None) -> dict:
+    """R5 Immunization: status completed, vaccineCode, occurrenceDateTime. The
+    recorder is `informationSource` (a CodeableReference in R5)."""
+    body = _base("Immunization", patient_guid)
+    body.update({"status": "completed",
+                 "vaccineCode": concept("Immunization", text, code),
+                 "occurrenceDateTime": _day(when),
+                 "primarySource": True,
+                 "informationSource": {"reference": dict(author)}})
+    return body
+
+
+def procedure_body(patient_guid: str, *, text: str, author: dict, code: str | None = None,
+                   when: str | None = None) -> dict:
+    """R5 Procedure: status completed, code, occurrenceDateTime, recorder."""
+    body = _base("Procedure", patient_guid)
+    body.update({"status": "completed",
+                 "code": concept("Procedure", text, code),
+                 "occurrenceDateTime": _day(when),
+                 "recorded": _now(),
+                 "recorder": dict(author)})
+    return body
+
+
+def device_body(patient_guid: str, *, text: str, author: dict, code: str | None = None,
+                start: str | None = None) -> dict:
+    """R5 DeviceUsage: status active, device.concept, timingPeriod.start."""
+    body = _base("DeviceUsage", patient_guid)
+    body.update({"status": "active",
+                 "device": {"concept": concept("DeviceUsage", text, code)},
+                 "timingPeriod": {"start": _day(start)},
+                 "dateAsserted": _now(),
+                 "informationSource": dict(author)})
     return body
 
 
 def ended(rtype: str, current: dict, when: str | None = None) -> dict:
-    """The next version of `current` that ENDS it (never a delete)."""
+    """The next version of `current` that ENDS it (never a delete).
+
+    Flag/DeviceUsage: status inactive/completed with an end date.
+    AllergyIntolerance: clinicalStatus inactive.
+    MedicationStatement: R5 has no "completed" status (recorded |
+    entered-in-error | draft), so the end is `effectivePeriod.end` plus
+    adherence `stopped`; the status stays `recorded`.
+    Immunization/Procedure happened once and cannot "end": the action is
+    Felregistrerad, status entered-in-error.
+    """
     out = {k: v for k, v in current.items() if k not in ("id", "meta", "text")}
+    when = when or _now()
     if rtype == "AllergyIntolerance":
         out["clinicalStatus"] = {"coding": [{"system": ALLERGY_CLINICAL, "code": "inactive"}]}
-    else:
+    elif rtype == "Flag":
         out["status"] = "inactive"
-        out["period"] = dict(out.get("period") or {}, end=when or _now())
+        out["period"] = dict(out.get("period") or {}, end=when)
+    elif rtype == "MedicationStatement":
+        start = (out.get("effectivePeriod") or {}).get("start") or out.pop("effectiveDateTime", None)
+        out["effectivePeriod"] = {**({"start": start} if start else {}), "end": when}
+        out["adherence"] = {"code": {"coding": [{"system": ADHERENCE, "code": "stopped",
+                                                 "display": "Stopped"}]}}
+    elif rtype == "DeviceUsage":
+        out["status"] = "completed"
+        start = (out.get("timingPeriod") or {}).get("start") or out.pop("timingDateTime", None)
+        out["timingPeriod"] = {**({"start": start} if start else {}), "end": when}
+    elif rtype in ("Immunization", "Procedure"):
+        out["status"] = "entered-in-error"
+    else:
+        raise ValueError(rtype)
     return out
+
+
+def is_open(rtype: str, rj: dict) -> bool:
+    """Still in force (so the page offers Avsluta / Felregistrerad)."""
+    if rtype == "AllergyIntolerance":
+        codes = [c.get("code") for c in (rj.get("clinicalStatus") or {}).get("coding") or []]
+        return not codes or "active" in codes
+    if rtype == "Flag":
+        return (rj.get("status") or "active") == "active"
+    if rtype == "MedicationStatement":
+        return (rj.get("status") or "recorded") == "recorded" and \
+            not (rj.get("effectivePeriod") or {}).get("end")
+    if rtype == "DeviceUsage":
+        return (rj.get("status") or "active") in ("active", "intended", "on-hold")
+    return (rj.get("status") or "completed") not in ("entered-in-error", "not-done")
 
 
 # ── I/O ─────────────────────────────────────────────────────────────────

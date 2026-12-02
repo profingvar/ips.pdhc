@@ -40,19 +40,20 @@
 {% endif %}
 
 <div class="se-grid">
-{% for rtype, title, src in [("AllergyIntolerance", "Allergier och intoleranser", "Sparas i CDR"),
-                             ("Flag", "Uppmärksamhetsflaggor", "Sparas i CDR")] %}
+{% for rtype, title, name_label, placeholder, code_label, date_label in edit_sections %}
+  {% set err = end_kind[rtype] == "error" %}
   <section class="card" aria-labelledby="se-{{ rtype }}">
     <h2 class="section-heading" id="se-{{ rtype }}">{{ title }}</h2>
-    <p class="se-src">{{ src }}</p>
+    <p class="se-src">Sparas i CDR{% if err %}. Fel uppgift markeras Felregistrerad.{% endif %}</p>
     {% set items = backed | selectattr("resource_type", "equalto", rtype) | list %}
     {% if items %}
     <ul class="se-list">
       {% for e in items %}
       <li class="se-item{% if not e.open %} is-ended{% endif %}">
-        <div><strong>{{ e.display }}</strong>{% if not e.open %} (avslutad){% endif %}
+        <div><strong>{{ e.display }}</strong>{% if e.error %} (felregistrerad){% elif not e.open %} (avslutad){% endif %}
+          {% if e.code %}<span class="se-meta"><code>{{ e.code }}</code></span>{% endif %}
           {% if e.detail %}<div class="se-meta">{{ e.detail }}</div>{% endif %}
-          {% if e.set_by and e.set_by.display %}<div class="se-meta">Registrerad av {{ e.set_by.display }}{% if e.set_by.date %}, {{ e.set_by.date[:10] }}{% endif %}</div>{% endif %}
+          <div class="se-meta se-by">Registrerad av {% if e.set_by and (e.set_by.name or e.set_by.reference) %}{{ e.set_by.name or e.set_by.reference }}{% if e.set_by.at %}, {{ e.set_by.at[:10] }}{% endif %}{% else %}— uppgift saknas{% endif %}</div>
         </div>
         {% if may and configured and e.open %}
         <form method="post" action="{{ url_for('admin.summary_edit_alert', guid=patient.guid) }}">
@@ -61,7 +62,7 @@
           <input type="hidden" name="resource_type" value="{{ rtype }}">
           <input type="hidden" name="action" value="end">
           <input type="hidden" name="cdr_guid" value="{{ e.cdr_guid }}">
-          <button class="btn btn-sm btn-secondary" type="submit">Avsluta</button>
+          <button class="btn btn-sm btn-secondary" type="submit">{{ "Felregistrerad" if err else "Avsluta" }}</button>
         </form>
         {% endif %}
       </li>
@@ -81,19 +82,29 @@
       <input type="hidden" name="return" value="{{ ret or '' }}">
       <input type="hidden" name="resource_type" value="{{ rtype }}">
       <input type="hidden" name="action" value="create">
-      <div class="form-group"><label for="se-{{ rtype }}-text">{{ "Ämne" if rtype == "AllergyIntolerance" else "Text" }}</label>
+      <div class="form-group"><label for="se-{{ rtype }}-text">{{ name_label }}</label>
         <input id="se-{{ rtype }}-text" name="text" class="form-control" required maxlength="200"
-               placeholder="{{ 't.ex. Penicillin' if rtype == 'AllergyIntolerance' else 't.ex. Bärare av MRSA' }}"></div>
+               placeholder="{{ placeholder }}"></div>
+      <div class="form-group"><label for="se-{{ rtype }}-code">{{ code_label }} (valfri)</label>
+        <input id="se-{{ rtype }}-code" name="code" class="form-control" maxlength="32"></div>
+      <div class="form-group"><label for="se-{{ rtype }}-date">{{ date_label }}</label>
+        <input id="se-{{ rtype }}-date" name="date" type="date" class="form-control"></div>
+      {% if rtype in ("AllergyIntolerance", "Flag") %}
       <div class="form-group"><label for="se-{{ rtype }}-cat">Kategori</label>
         <select id="se-{{ rtype }}-cat" name="category" class="form-control">
           {% for k, v in (alert_cats if rtype == "AllergyIntolerance" else flag_cats).items() %}
           <option value="{{ k }}">{{ v }}</option>{% endfor %}
         </select></div>
+      {% endif %}
       {% if rtype == "AllergyIntolerance" %}
       <div class="form-group"><label for="se-crit">Kritikalitet</label>
         <select id="se-crit" name="criticality" class="form-control">
           {% for k, v in crits.items() %}<option value="{{ k }}"{% if k == 'high' %} selected{% endif %}>{{ v }}</option>{% endfor %}
         </select></div>
+      {% endif %}
+      {% if rtype == "MedicationStatement" %}
+      <div class="form-group"><label for="se-dosage">Dosering</label>
+        <input id="se-dosage" name="dosage" class="form-control" maxlength="200" placeholder="t.ex. 1 tablett dagligen"></div>
       {% endif %}
       <button class="btn btn-primary" type="submit">Lägg till</button>
     </form>
@@ -107,14 +118,18 @@
     <p><a class="btn btn-sm" id="se-icd11" href="{{ icd11_url }}">Öppna diagnoslistan i icd11</a></p>
   </section>
 
-  {% for name, items in sections if name != "Diagnoser" %}
+  {% for name, items in sections %}
   <section class="card" aria-label="{{ name }}">
     <h2 class="section-heading">{{ name }}</h2>
-    <p class="se-src">Visas här, ändras i källsystemet.</p>
+    <p class="se-src">Mätvärden kommer via vårdens beställningar och kan inte ändras här.</p>
+    {% if items %}
     <ul class="se-list">
-      {% for e in items %}<li class="se-item"><span>{{ e.display or "—" }}</span>
+      {% for e in items %}<li class="se-item"><span>{{ e.display or "—" }}{% if e.value is not none %}: {{ e.value }}{% if e.unit %} {{ e.unit }}{% endif %}{% endif %}</span>
         <span class="se-meta">{{ (e.date or "")[:10] }}</span></li>{% endfor %}
     </ul>
+    {% else %}
+    <p class="se-meta">Inget registrerat.</p>
+    {% endif %}
   </section>
   {% endfor %}
 </div>

@@ -172,3 +172,156 @@ def test_a_professional_of_another_unit_cannot_write(client, db, seed, cdr):
                     data={"csrf": tok, "resource_type": "Flag", "action": "create", "text": "x"})
     assert r.status_code == 403 and cdr.sent == []
     assert db.session.query(AuditLog).filter_by(event_type="summary_edit.refused").count() == 1
+
+
+# ── operator 2026-12-02, second request: every non-measurement section,
+#    and the AUTHOR on every entry (name and guid) ──
+
+def _login_as(client, *, unit, **user):
+    with client.session_transaction() as s:
+        s["sso_user"] = {"is_su_admin": False, "user_type": "professional",
+                         "affiliations": [{"care_unit_guid": unit, "role": "nurse"}], **user}
+
+
+def _post(client, p, **data):
+    tok = _csrf(client, p)
+    return client.post(f"/admin/patients/{p.guid}/sammanfattning/uppmarksamhet",
+                       data={"csrf": tok, **data})
+
+
+GUID = "0d0c0000-0000-4000-8000-0000000012aa"
+
+
+@pytest.mark.parametrize("rtype,form,check", [
+    ("MedicationStatement", {"text": "Waran", "code": "B01AA03", "date": "2026-11-01",
+                             "dosage": "1 tablett dagligen"},
+     lambda b: (b["status"] == "recorded"
+                and b["medication"]["concept"]["coding"][0] == {"system": "http://www.whocc.no/atc",
+                                                                "code": "B01AA03"}
+                and b["effectivePeriod"] == {"start": "2026-11-01"}
+                and b["dosage"] == [{"text": "1 tablett dagligen"}]
+                and b["informationSource"] == [{"reference": f"Practitioner/{GUID}",
+                                                "display": "Sjuksköterska Siv"}])),
+    ("Immunization", {"text": "Stelkramp", "date": "2026-10-01"},
+     lambda b: (b["status"] == "completed" and b["vaccineCode"] == {"text": "Stelkramp"}
+                and b["occurrenceDateTime"] == "2026-10-01"
+                and b["patient"]["reference"].startswith("Patient/")
+                and b["informationSource"] == {"reference": {"reference": f"Practitioner/{GUID}",
+                                                             "display": "Sjuksköterska Siv"}})),
+    ("Procedure", {"text": "Pacemakerinläggning", "code": "307280005", "date": "2026-09-01"},
+     lambda b: (b["status"] == "completed" and b["occurrenceDateTime"] == "2026-09-01"
+                and b["code"]["coding"][0]["system"] == "http://snomed.info/sct"
+                and b["recorder"] == {"reference": f"Practitioner/{GUID}",
+                                      "display": "Sjuksköterska Siv"})),
+    ("DeviceUsage", {"text": "Pacemaker", "date": "2026-09-01"},
+     lambda b: (b["status"] == "active" and b["device"] == {"concept": {"text": "Pacemaker"}}
+                and b["timingPeriod"] == {"start": "2026-09-01"}
+                and b["informationSource"] == {"reference": f"Practitioner/{GUID}",
+                                               "display": "Sjuksköterska Siv"})),
+    ("Flag", {"text": "Bärare av MRSA", "category": "safety"},
+     lambda b: b["author"] == {"reference": f"Practitioner/{GUID}", "display": "Sjuksköterska Siv"}),
+    ("AllergyIntolerance", {"text": "Penicillin", "category": "medication", "criticality": "high"},
+     lambda b: b["participant"] == [{"function": {"coding": [{
+         "system": "http://terminology.hl7.org/CodeSystem/provenance-participant-type",
+         "code": "author", "display": "Author"}]},
+         "actor": {"reference": f"Practitioner/{GUID}", "display": "Sjuksköterska Siv"}}]),
+])
+def test_every_card_type_is_created_in_the_cdr_with_its_author(client, seed, cdr, rtype, form, check):
+    _login_as(client, unit=UNIT, user_guid=GUID, display_name="Sjuksköterska Siv",
+              email="siv@example.test")
+    r = _post(client, seed, resource_type=rtype, action="create", **form)
+    assert r.status_code == 302
+    (method, url, body, h), = cdr.sent
+    assert (method, url) == ("POST", f"https://cdr.test/api/v1/record/fhir/{rtype}")
+    # R5: AllergyIntolerance/Immunization/DeviceUsage name the patient in
+    # `patient` ONLY; the rest in `subject`.
+    from app.services.cdr_alert_write import PATIENT_FIELD_TYPES
+    field, other = (("patient", "subject") if rtype in PATIENT_FIELD_TYPES
+                    else ("subject", "patient"))
+    assert body["resourceType"] == rtype and body[field] == {"reference": f"Patient/{seed.guid}"}
+    assert other not in body
+    assert check(body), body
+    assert h["X-Operator-User-Guid"] == GUID
+
+
+def test_no_display_name_means_the_email_is_the_display_never_no_author(client, seed, cdr):
+    _login_as(client, unit=UNIT, user_guid=GUID, email="siv@example.test")
+    _post(client, seed, resource_type="Procedure", action="create", text="Gipsning")
+    (_m, _u, body, _h), = cdr.sent
+    assert body["recorder"] == {"reference": f"Practitioner/{GUID}", "display": "siv@example.test"}
+
+
+def test_an_author_that_cannot_be_named_is_refused_and_nothing_is_written(client, seed, cdr):
+    _login_as(client, unit=UNIT)                     # no guid, no name, no e-mail
+    r = _post(client, seed, resource_type="Flag", action="create", text="x")
+    assert r.status_code == 302 and cdr.sent == []
+
+
+def test_author_of_rules():
+    assert w.author_of({"user_guid": "g", "display_name": "N", "email": "e"}) == \
+        {"reference": "Practitioner/g", "display": "N"}
+    assert w.author_of({"user_guid": "g"}) == {"reference": "Practitioner/g", "display": "g"}
+    assert w.author_of({"email": "e@x"}) == {"display": "e@x"}
+    with pytest.raises(ValueError):
+        w.author_of({})
+
+
+@pytest.mark.parametrize("rtype,current,check", [
+    ("MedicationStatement", {"status": "recorded", "effectivePeriod": {"start": "2026-11-01"}},
+     lambda b: (b["status"] == "recorded" and b["effectivePeriod"]["start"] == "2026-11-01"
+                and b["effectivePeriod"]["end"]
+                and b["adherence"]["code"]["coding"][0]["code"] == "stopped")),
+    ("DeviceUsage", {"status": "active", "timingDateTime": "2026-09-01"},
+     lambda b: (b["status"] == "completed" and b["timingPeriod"]["start"] == "2026-09-01"
+                and b["timingPeriod"]["end"] and "timingDateTime" not in b)),
+    ("Immunization", {"status": "completed", "occurrenceDateTime": "2026-10-01"},
+     lambda b: b["status"] == "entered-in-error"),
+    ("Procedure", {"status": "completed"}, lambda b: b["status"] == "entered-in-error"),
+])
+def test_ending_is_a_new_version_per_type(client, seed, cdr, rtype, current, check):
+    cg = str(uuid.uuid4())
+    cdr.current = {"resourceType": rtype, "id": cg, "meta": {"versionId": "2"},
+                   "subject": {"reference": f"Patient/{seed.guid}"}, **current}
+    _post(client, seed, resource_type=rtype, action="end", cdr_guid=cg)
+    (method, url, body, h), = cdr.sent
+    assert (method, url) == ("PUT", f"https://cdr.test/api/v1/record/fhir/{rtype}/{cg}")
+    assert "id" not in body and check(body), body
+
+
+def _eps_row(db, p, rtype, js):
+    from app.services.fhir_service import create_resource
+    create_resource(rtype, js, patient_guid=p.guid)
+    db.session.commit()
+
+
+def test_the_page_names_the_author_of_every_entry_and_offers_the_right_action(client, db, seed, cdr):
+    cg = str(uuid.uuid4())
+    doc = {"reference": f"Practitioner/{GUID}", "display": "Dr Doris"}
+    _eps_row(db, seed, "Immunization", {
+        "resourceType": "Immunization", "id": str(uuid.uuid4()), "status": "completed",
+        "patient": {"reference": f"Patient/{seed.guid}"}, "vaccineCode": {"text": "Stelkramp"},
+        "occurrenceDateTime": "2026-10-01", "informationSource": {"reference": doc},
+        "identifier": [{"system": sync.cdr_system("Immunization"), "value": cg}]})
+    _eps_row(db, seed, "Flag", {
+        "resourceType": "Flag", "id": str(uuid.uuid4()), "status": "active",
+        "subject": {"reference": f"Patient/{seed.guid}"}, "code": {"text": "MRSA"},
+        "period": {"start": "2026-12-01T09:00:00+00:00"}, "author": doc,
+        "identifier": [{"system": sync.cdr_system("Flag"), "value": str(uuid.uuid4())}]})
+    html = client.get(f"/admin/patients/{seed.guid}/sammanfattning").get_data(as_text=True)
+    assert "Registrerad av Dr Doris, 2026-10-01" in html
+    assert "Registrerad av Dr Doris, 2026-12-01" in html
+    assert ">Felregistrerad</button>" in html and ">Avsluta</button>" in html
+    for title in ("Varningar", "Allergier och intoleranser", "Läkemedel", "Vaccinationer",
+                  "Åtgärder", "Implantat och hjälpmedel", "Resultat", "Vitalparametrar"):
+        assert f">{title}</h2>" in html, title
+    assert html.count('name="action" value="create"') == 6
+    assert "Mätvärden kommer via vårdens beställningar" in html
+
+
+def test_an_unbacked_row_keeps_the_ej_forankrad_line(client, db, seed, cdr):
+    _eps_row(db, seed, "MedicationStatement", {
+        "resourceType": "MedicationStatement", "id": str(uuid.uuid4()), "status": "recorded",
+        "subject": {"reference": f"Patient/{seed.guid}"},
+        "medication": {"concept": {"text": "Gammal Alvedon"}}})
+    html = client.get(f"/admin/patients/{seed.guid}/sammanfattning").get_data(as_text=True)
+    assert "Ej förankrade i CDR (kan inte ändras här):\n      Gammal Alvedon" in html

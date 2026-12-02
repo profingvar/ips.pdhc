@@ -43,14 +43,26 @@ from app.services.env_names import env_value
 
 log = logging.getLogger(__name__)
 
-TYPES = ("AllergyIntolerance", "Flag")
+#: Operator 2026-12-02 (second request): every non-measurement section of the
+#: card is written in the CDR and derived here -- not only the alert pair.
+TYPES = ("AllergyIntolerance", "Flag", "MedicationStatement", "Immunization",
+         "Procedure", "DeviceUsage")
+#: The two types cdr1 served first. A 404 on one of THESE is an error, as it
+#: always was; a 404 on one of the four newer types means this CDR does not
+#: serve it yet (cdr1 is extended in parallel), so that type is skipped and
+#: COUNTED (`types_not_served`), never silently -- and Flag/Allergy keep
+#: syncing whichever side is deployed first.
+STRICT_TYPES = ("AllergyIntolerance", "Flag")
+#: R5 attaches these to the patient with `patient`, not `subject`.
+PATIENT_FIELD_TYPES = ("AllergyIntolerance", "Immunization", "DeviceUsage")
 CDR_IDENTIFIER_PREFIX = "https://cdr.pdhc.se/fhir/"
 DERIVED_TAG = {"system": "https://ips.pdhc.se/CodeSystem/provenance",
                "code": "derived-from-cdr", "display": "Derived from the CDR"}
 _NS = uuid.UUID("5a1e7c0d-2026-4c02-8b02-a1e27c0d1202")
 #: Not copied from the CDR row: its own id/meta/text/security describe the
-#: CDR's copy. `subject` is dropped on AllergyIntolerance, which is R5
-#: `patient` (the CDR door needs `subject` to know the patient).
+#: CDR's copy. `subject` is dropped on the PATIENT_FIELD_TYPES, which are R5
+#: `patient` (the CDR door needs `subject` to know the patient). Everything
+#: else -- the author fields included -- is copied as the CDR holds it.
 _DROP = ("id", "meta", "text", "identifier", "contained")
 
 
@@ -95,7 +107,7 @@ def derive(rtype: str, cdr_row: dict) -> dict:
     out["resourceType"] = rtype
     out["id"] = eps_id_for(rtype, cdr_row["guid"])
     ref = {"reference": f"Patient/{cdr_row['patient_guid']}"}
-    if rtype == "AllergyIntolerance":
+    if rtype in PATIENT_FIELD_TYPES:
         out.pop("subject", None)
         out["patient"] = ref
     else:
@@ -191,11 +203,23 @@ def _add(total: dict, c: dict) -> None:
 def sync_patient(patient_guid: str, *, trigger: str) -> dict:
     if not is_configured():
         raise NotConfigured("EPS_ALERT_CDRS / EPS_ENDORSEMENT_CDRS / EPS_CDR_SERVICE_KEY unset")
-    total = {"created": 0, "updated": 0, "unchanged": 0, "skipped": 0}
+    total = {"created": 0, "updated": 0, "unchanged": 0, "skipped": 0,
+             "types_not_served": 0}
     for rtype in TYPES:
-        rows = []
+        rows, served = [], True
         for cdr, base in alert_cdrs():
-            rows.extend(fetch_patient_rows(rtype, cdr, base, patient_guid))
+            try:
+                rows.extend(fetch_patient_rows(rtype, cdr, base, patient_guid))
+            except base_sync.CdrSyncNotServed:
+                if rtype in STRICT_TYPES:
+                    raise
+                log.warning("%s does not serve %s yet; skipped", cdr, rtype)
+                served = False
+        if not served:
+            # A CDR that does not serve the type: leave eps's rows as they are
+            # rather than derive from a partial set.
+            total["types_not_served"] += 1
+            continue
         _add(total, apply_rows(rtype, rows, patient_guid, trigger=trigger))
     return total
 
@@ -224,10 +248,16 @@ def sweep(*, trigger: str = "cron") -> dict:
     patients: dict[str, None] = {}
     for _cdr, base in alert_cdrs():
         for rtype in TYPES:
-            for pg in feed_patients(base, rtype):
+            try:
+                found = feed_patients(base, rtype)
+            except base_sync.CdrSyncNotServed:
+                if rtype in STRICT_TYPES:
+                    raise
+                found = []
+            for pg in found:
                 patients.setdefault(pg, None)
     total = {"patients": 0, "unknown_patients": 0, "created": 0, "updated": 0,
-             "unchanged": 0, "skipped": 0}
+             "unchanged": 0, "skipped": 0, "types_not_served": 0}
     for pg in patients:
         try:
             known = db.session.query(PatientIndex).filter_by(guid=uuid.UUID(pg)).first() is not None

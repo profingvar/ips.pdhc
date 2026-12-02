@@ -295,7 +295,8 @@ def create_app(config_name: str | None = None) -> Flask:
     @app.cli.command("sync-alerts-from-cdr")
     def _sync_alerts_from_cdr_cli():  # noqa: D401
         """Operator 2026-12-02: derive every patient's alert information
-        (AllergyIntolerance, Flag) from the CDR. Idempotent; counts only."""
+        (AllergyIntolerance, Flag, MedicationStatement, Immunization,
+        Procedure, DeviceUsage) from the CDR. Idempotent; counts only."""
         from app.services import cdr_alert_sync as alerts
         try:
             a = alerts.sweep(trigger="cli")

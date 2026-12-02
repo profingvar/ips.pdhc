@@ -106,6 +106,13 @@ def _status(rj: dict) -> str | None:
     vs = _concept(rj.get("verificationStatus"))[1] if rj.get("verificationStatus") else None
     if vs in ("entered-in-error", "refuted"):
         return vs
+    if rj.get("status") == "entered-in-error":
+        return "entered-in-error"
+    # R5 MedicationStatement keeps status `recorded`; a stopped medication
+    # says so in `adherence` (operator 2026-12-02, eps's edit page).
+    adh = _concept((rj.get("adherence") or {}).get("code"))[1] if rj.get("adherence") else None
+    if adh:
+        return adh
     cs = rj.get("clinicalStatus")
     if cs:
         return _concept(cs)[1] or _concept(cs)[0]
@@ -182,20 +189,57 @@ def entry(row) -> dict:
     }
 
 
+def _who(ref, at) -> dict | None:
+    """{"name", "reference", "at"} from a Reference, an R5 CodeableReference
+    ({"reference": {...}}) or a list of either (first with content)."""
+    if isinstance(ref, list):
+        for r in ref:
+            out = _who(r, at)
+            if out:
+                return out
+        return None
+    if not isinstance(ref, dict):
+        return None
+    if isinstance(ref.get("reference"), dict):          # R5 CodeableReference
+        ref = ref["reference"]
+    if ref.get("display") or ref.get("reference"):
+        return {"name": ref.get("display"), "reference": ref.get("reference"), "at": at}
+    return None
+
+
+#: Where each type keeps its author (R5), and the date that goes with it.
+#: Operator 2026-12-02: every entry names its author, by name and guid.
+_AUTHOR_FIELDS = {
+    "Flag": ("author", lambda rj: (rj.get("period") or {}).get("start")),
+    "MedicationStatement": ("informationSource", lambda rj: rj.get("dateAsserted")
+                            or (rj.get("effectivePeriod") or {}).get("start")
+                            or rj.get("effectiveDateTime")),
+    "Immunization": ("informationSource", lambda rj: rj.get("occurrenceDateTime")),
+    "Procedure": ("recorder", lambda rj: rj.get("recorded") or rj.get("occurrenceDateTime")),
+    "DeviceUsage": ("informationSource", lambda rj: rj.get("dateAsserted")
+                    or (rj.get("timingPeriod") or {}).get("start") or rj.get("timingDateTime")),
+}
+
+
 def _set_by(rj: dict, rtype: str) -> dict | None:
     """Who set it: a Condition's or an AllergyIntolerance's R5 participant
-    (author first), a Flag's `author` (operator 2026-12-02)."""
+    (author first); for the other card types the field in _AUTHOR_FIELDS
+    (operator 2026-12-02). None when the resource does not say."""
     from app.services.cdr_condition_derivation import set_by
     if rtype in ("Condition", "AllergyIntolerance"):
         sb = set_by(rj)
         if sb and rtype == "AllergyIntolerance" and not sb.get("at"):
             sb["at"] = rj.get("recordedDate")
         return sb
-    if rtype == "Flag":
-        a = rj.get("author") or {}
-        if a.get("display") or a.get("reference"):
-            return {"name": a.get("display"), "reference": a.get("reference"),
-                    "at": (rj.get("period") or {}).get("start")}
+    spec = _AUTHOR_FIELDS.get(rtype)
+    if spec:
+        field, at = spec
+        who = _who(rj.get(field), at(rj))
+        # A patient-reported statement names the PATIENT as informationSource
+        # (#1044); that is provenance, not a care author.
+        if who and str(who.get("reference") or "").startswith("Patient/"):
+            return None
+        return who
     return None
 
 

@@ -2070,3 +2070,17 @@ deployed.
 - 2026-11-27 (#1061) EEHRxF Patient Summary support: /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/api/patient_routes.py, gateway/app/services/euips_summary.py, gateway/app/services/euips_required.py, gateway/app/services/euips_recommended.py, gateway/app/services/euips_optional.py, gateway/app/services/euips_eu_additions.py, gateway/tests/test_euips_summary_980.py, gateway/tests/test_recommended_sections_794.py, progress.md, newtask.txt, changed_files.md, docs/technical.md
 
 - 2026-12-02 gateway/app/api/clinic_routes.py (archived patients off the roster), gateway/app/admin.py + templates/patient_detail.html (eps-only add-resource form removed), admin_access_policy.py docstring, tests 891/1010/patientkort_view
+
+## 2026-12-02 — Edit page covers every non-measurement card section; author on every entry (operator 2026-12-02, no ticket)
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/services/cdr_alert_write.py — body builders for MedicationStatement/Immunization/Procedure/DeviceUsage, `author_of`, optional code + date, per-type `ended`, `is_open`; AllergyIntolerance participant function now coded `author`
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/services/cdr_alert_sync.py — TYPES = six; `patient`-field types; 404 on a NEW type counted (`types_not_served`), still fatal on Flag/Allergy
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/services/cdr_condition_sync.py — `CdrSyncNotServed` (404) subclass of `CdrSyncUnavailable`
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/services/euips_summary.py — `_set_by` for all six types; `_status` honours entered-in-error and MedicationStatement adherence
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/services/patientkort_view.py — `by` (author name) on diagnosis and entry views; entered-in-error entries leave the sections
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/templates/_patientkort.html — visible "· <namn>" on chips and entry lines
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/static/css/patientkort.css — `.pk-chip-by`, `.pk-by`
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/admin.py — six editable sections, measurement sections read-only, author required
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/templates/summary_edit.html — six forms, Avsluta/Felregistrerad, "Registrerad av" fixed (read `display`/`date`, which `_set_by` never returned)
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/__init__.py — CLI docstring
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/tests/test_summary_edit.py, tests/test_cdr_alert_sync.py, tests/test_patientkort_view.py
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/progress.md, /Users/martiningvar/T7_sidewinder/ips.pdhc/changed_files.md
