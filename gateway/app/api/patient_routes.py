@@ -1327,6 +1327,38 @@ def patientkort(guid):
     return jsonify({"patientkort": pk, "version": 1})
 
 
+@bp.route("/<guid>/conditions/sync-from-cdr", methods=["POST"])
+@require_auth_or_care_bearer
+def conditions_sync_from_cdr(guid):
+    """#1070: bring this patient's EPS problem list up to the CDR, NOW.
+
+    icd11.pdhc calls it right after writing a diagnosis, with the clinician's
+    own bearer, so the patient card in dashboard shows the diagnosis when the
+    clinician goes back. The request carries NO diagnosis: eps re-reads the
+    patient's Conditions from the CDR with its own read-only key and derives
+    them (`cdr_condition_sync`). So this door cannot be used to write a
+    diagnosis into the EPS, only to make the EPS catch up with the record.
+
+    Gated like the card itself (`_summary_reader_patient`: 400 / same 404 /
+    503), so a caller can only refresh a patient it may read. Unconfigured ->
+    503 by name; a CDR that does not answer -> 502 (cron catches up later).
+    """
+    from app.services import cdr_condition_sync as sync
+
+    patient, refused = _summary_reader_patient(guid)
+    if refused is not None:
+        return refused
+    actor = (getattr(g, "access_blob", None) or {}).get("email") or "api-key"
+    try:
+        counts = sync.sync_patient(str(patient.guid), trigger=f"api:{actor}"[:120])
+    except sync.CdrSyncNotConfigured as exc:
+        return jsonify({"error": "cdr_sync_not_configured", "message": str(exc)}), 503
+    except sync.CdrSyncUnavailable as exc:
+        db.session.rollback()
+        return jsonify({"error": "cdr_unavailable", "message": str(exc)}), 502
+    return jsonify({"patient_guid": str(patient.guid), **counts})
+
+
 @bp.route("/<guid>/euips-header", methods=["GET"])
 @require_auth
 def euips_header_status(guid):

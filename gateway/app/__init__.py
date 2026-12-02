@@ -251,6 +251,22 @@ def create_app(config_name: str | None = None) -> Flask:
         from app.services import r5_clinical_migration as mig
         _run_versioned_migration(mig, do_apply, expect)
 
+    @app.cli.command("sync-conditions-from-cdr")
+    def _sync_conditions_from_cdr_cli():  # noqa: D401
+        """#1070: derive every patient in the CDRs' Condition feeds (cron).
+
+        The safety net behind icd11's immediate call. Idempotent; prints
+        counts only (no patient identifiers). Unconfigured -> exit 2 by name.
+        """
+        from app.services import cdr_condition_sync as sync
+        try:
+            c = sync.sweep(trigger="cron")
+        except sync.CdrSyncNotConfigured as exc:
+            raise SystemExit(f"NOT CONFIGURED: {exc}") from None
+        except sync.CdrSyncUnavailable as exc:
+            raise SystemExit(f"CDR UNAVAILABLE: {exc}") from None
+        click.echo("sync-conditions-from-cdr " + " ".join(f"{k}={v}" for k, v in c.items()))
+
     @app.cli.command("derive-conditions-from-cdr")
     @click.argument("path")
     @click.option("--apply", "do_apply", is_flag=True, default=False,
@@ -283,7 +299,7 @@ def create_app(config_name: str | None = None) -> Flask:
             click.echo(f"dry run -- nothing written. Re-run with --apply --expect {len(changes)}.")
             return
         for action, rid, pg, js in changes:
-            if action == "link":
+            if action in ("link", "update"):   # both are a NEW VERSION (#1070)
                 if update_resource("Condition", rid, js) is None:
                     db.session.rollback()
                     raise SystemExit(f"ABORT: {rid} vanished. Rolled back.")

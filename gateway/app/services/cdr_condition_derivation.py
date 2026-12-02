@@ -74,7 +74,8 @@ def plan(cdr_rows: list[dict], current: dict[str, dict]) -> list[tuple]:
     """The changes, as (action, resource_id, patient_guid, new_json).
 
     `current` maps ips Condition resource_id -> its active resource_json.
-    action is "link" (new version of an existing EPS Condition) or
+    action is "link" (new version of an existing EPS Condition), "update"
+    (#1070: a new version of a DERIVED EPS Condition whose CDR row changed) or
     "create" (a CDR Condition with no EPS twin). Raises ValueError on a CDR
     row that names an ips Condition the EPS does not have: that is a
     broken link, and writing around it would hide it.
@@ -101,6 +102,27 @@ def plan(cdr_rows: list[dict], current: dict[str, dict]) -> list[tuple]:
             continue
         eid = eps_id_for(row["guid"])
         if eid in current:
-            continue    # already derived; the CDR row is the record, not re-copied here
+            # #1070 (operator 2026-12-02: the card is STATE): a change in the
+            # CDR -- a new status, an abatement, a corrected code -- reaches
+            # the EPS as a NEW VERSION. Same content -> nothing (idempotent).
+            new = refreshed(current[eid], row)
+            if new != current[eid]:
+                out.append(("update", eid, row["patient_guid"], new))
+            continue
         out.append(("create", eid, row["patient_guid"], new_eps_condition(row)))
     return out
+
+
+def refreshed(current: dict, cdr_row: dict) -> dict:
+    """A DERIVED EPS Condition brought up to its CDR row's clinical content
+    (#1070). Only the `_COPY` fields move; the EPS id, identifiers and meta
+    stay. A field the CDR no longer carries is removed (e.g. an abatement
+    withdrawn). Returns a copy."""
+    raw = cdr_row["raw_json"]
+    out = copy.deepcopy(current)
+    for k in _COPY:
+        if k in raw:
+            out[k] = copy.deepcopy(raw[k])
+        else:
+            out.pop(k, None)
+    return link(out, cdr_row["guid"], cdr_row["cdr"])
