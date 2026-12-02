@@ -465,9 +465,13 @@ def _resource_prov(ids: _Ids, title: str, e: dict, records: dict) -> dict:
                        "id": cdr.get("guid")})
     versions = rec.get("versions") or []
     audits = rec.get("audits") or []
-    return _p(ids, title, stored,
-              resource_origin(versions, audits, e.get("provenance")),
-              version_history(versions, audits))
+    origin = resource_origin(versions, audits, e.get("provenance"))
+    sb = e.get("set_by")
+    if sb and (sb.get("name") or sb.get("reference")):
+        # Operator 2026-12-02: the card says WHO set the diagnosis, first.
+        origin = [{"text": "Diagnosen ställd", "who": sb.get("name") or sb.get("reference"),
+                   "at": stamp(sb.get("at"))}] + origin
+    return _p(ids, title, stored, origin, version_history(versions, audits))
 
 
 # ── views ───────────────────────────────────────────────────────────────

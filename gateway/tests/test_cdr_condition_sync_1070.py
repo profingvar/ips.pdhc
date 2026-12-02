@@ -165,3 +165,45 @@ def test_the_cron_sweep_catches_a_missed_call(db, world, cdr, app):
     db.session.expire_all()
     assert any(c.get("code", {}).get("text") == "Diabetes mellitus typ 2"
                for c in _eps_conditions(db, p.guid))
+
+
+# ── operator 2026-12-02: the card says WHO set the diagnosis ─────────────
+
+DOC = {"type": "Practitioner", "reference": "Practitioner/0d0c0000-0000-4000-8000-000000001070",
+       "display": "Dr Doris Diagnos"}
+
+
+def test_the_card_says_who_set_the_diagnosis(auth_on, db, world, cdr):
+    p = world["p"]
+    c = dict(_icd11_condition(p.guid), recorder=DOC, asserter=DOC)
+    cdr["store"][str(p.guid)] = [c]
+    h = _reader(db, world["a"])
+    auth_on.post(_sync_url(p.guid), headers=h)
+    eps_c = [x for x in _eps_conditions(db, p.guid) if x["id"] == der.eps_id_for(c["id"])][0]
+    assert eps_c["participant"] == [{"function": {"coding": [{
+        "system": der.PARTICIPANT_FUNCTION_SYSTEM, "code": "author",
+        "display": "Ställde diagnosen"}]}, "actor": DOC}]
+    card = auth_on.get(f"/api/v1/patients/{p.guid}/patientkort", headers=h).get_json()["patientkort"]
+    d = [x for x in card["diagnoses"] if x["display"] == "Diabetes mellitus typ 2"][0]
+    first = d["prov"]["origin"][0]
+    assert first["text"] == "Diagnosen ställd" and first["who"] == "Dr Doris Diagnos"
+    assert first["at"].startswith("2026-12-02")
+
+
+def test_an_already_derived_diagnosis_gains_its_author_as_a_new_version(auth_on, db, world, cdr):
+    """The three diagnoses derived before this fix are upgraded by the next
+    sync (cron), not by hand."""
+    p = world["p"]
+    c = _icd11_condition(p.guid)                      # derived WITHOUT recorder
+    cdr["store"][str(p.guid)] = [c]
+    h = _reader(db, world["a"])
+    auth_on.post(_sync_url(p.guid), headers=h)
+    cdr["store"][str(p.guid)] = [dict(c, recorder=DOC, asserter=DOC)]
+    assert auth_on.post(_sync_url(p.guid), headers=h).get_json()["updated"] == 1
+
+
+def test_a_different_recorder_is_kept_as_the_enterer():
+    clerk = {"reference": "Practitioner/x", "display": "Sekreterare S"}
+    parts = der.participants({"asserter": DOC, "recorder": clerk})
+    assert [p["function"]["coding"][0]["code"] for p in parts] == ["author", "enterer"]
+    assert der.set_by({"participant": parts, "recordedDate": "2026-12-02"})["name"] == "Dr Doris Diagnos"

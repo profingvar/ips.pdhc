@@ -169,9 +169,17 @@ def entry(row) -> dict:
         # #1044: None for care's own entries. For what the patient reported
         # and care endorsed: the patient as informant, and who endorsed.
         "provenance": _endorsement(rj),
+        # Operator 2026-12-02: who set a diagnosis (R5 participant, author
+        # first). None when the resource does not say.
+        "set_by": _set_by(rj) if row.resource_type == "Condition" else None,
         "onset": rj.get("onsetDateTime") or (rj.get("onsetPeriod") or {}).get("start"),
         "abatement": rj.get("abatementDateTime") or (rj.get("abatementPeriod") or {}).get("start"),
     }
+
+
+def _set_by(rj: dict) -> dict | None:
+    from app.services.cdr_condition_derivation import set_by
+    return set_by(rj)
 
 
 def _endorsement(rj: dict) -> dict | None:

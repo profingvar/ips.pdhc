@@ -30,6 +30,51 @@ _COPY = ("code", "clinicalStatus", "verificationStatus", "category", "severity",
          "onsetDateTime", "onsetPeriod", "abatementDateTime", "recordedDate", "note", "bodySite")
 
 
+#: Who set the diagnosis (operator 2026-12-02: the card must say). The CDR row
+#: carries R4-style `asserter` / `recorder` (icd11.pdhc); EPS is R5, where both
+#: are `participant[]` with a function from this system.
+PARTICIPANT_FUNCTION_SYSTEM = "http://terminology.hl7.org/CodeSystem/provenance-participant-type"
+_FUNCTION = {"asserter": ("author", "Ställde diagnosen"),
+             "recorder": ("enterer", "Registrerade diagnosen")}
+
+
+def participants(raw: dict) -> list[dict] | None:
+    """R5 `participant[]` from the CDR row: its own `participant` if it has
+    one, else built from `asserter` and `recorder` (one entry each; the
+    recorder is left out when it is the same actor as the asserter)."""
+    if isinstance(raw.get("participant"), list) and raw["participant"]:
+        return copy.deepcopy(raw["participant"])
+    out, seen = [], []
+    for field in ("asserter", "recorder"):
+        actor = raw.get(field)
+        if not isinstance(actor, dict) or not (actor.get("reference") or actor.get("display")):
+            continue
+        key = (actor.get("reference"), actor.get("display"))
+        if key in seen:
+            continue
+        seen.append(key)
+        code, display = _FUNCTION[field]
+        out.append({"function": {"coding": [{"system": PARTICIPANT_FUNCTION_SYSTEM,
+                                             "code": code, "display": display}]},
+                    "actor": copy.deepcopy(actor)})
+    return out or None
+
+
+def set_by(resource: dict) -> dict | None:
+    """{"name", "reference", "at"} of who set the diagnosis (author first,
+    else the enterer), or None when the resource does not say."""
+    best = None
+    for p in resource.get("participant") or []:
+        codes = [c.get("code") for c in ((p.get("function") or {}).get("coding") or [])]
+        actor = p.get("actor") or {}
+        if "author" in codes or (best is None and "enterer" in codes):
+            best = {"name": actor.get("display"), "reference": actor.get("reference"),
+                    "at": resource.get("recordedDate")}
+            if "author" in codes:
+                break
+    return best
+
+
 def eps_id_for(cdr_guid: str) -> str:
     return str(uuid.uuid5(_NS, f"cdr/Condition/{cdr_guid}"))
 
@@ -67,6 +112,9 @@ def new_eps_condition(cdr_row: dict) -> dict:
     for k in _COPY:
         if k in raw:
             out[k] = copy.deepcopy(raw[k])
+    parts = participants(raw)
+    if parts:
+        out["participant"] = parts
     return link(out, cdr_row["guid"], cdr_row["cdr"])
 
 
@@ -125,4 +173,9 @@ def refreshed(current: dict, cdr_row: dict) -> dict:
             out[k] = copy.deepcopy(raw[k])
         else:
             out.pop(k, None)
+    parts = participants(raw)
+    if parts:
+        out["participant"] = parts
+    else:
+        out.pop("participant", None)
     return link(out, cdr_row["guid"], cdr_row["cdr"])
