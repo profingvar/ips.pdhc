@@ -81,7 +81,17 @@ def callback():
         "email": access_blob.get("email"),
         "user_type": access_blob.get("user_type"),
         "is_su_admin": access_blob.get("is_su_admin", False),
-        "display_name": access_blob.get("email", "User"),
+        # Operator 2026-12-02: sso sends a professional's name; it names who
+        # changed the summary. Email only when the blob has no name.
+        "display_name": access_blob.get("display_name") or access_blob.get("email", "User"),
+        # Operator 2026-12-02: the summary edit page decides on the patient's
+        # care unit (Rule 24), so the session carries the ACTIVE affiliations
+        # (unit + role) -- never organization_ids.
+        "affiliations": [
+            {"care_unit_guid": str(a.get("care_unit_guid") or "").lower(),
+             "role": a.get("role")}
+            for a in access_blob.get("affiliations") or []
+            if isinstance(a, dict) and a.get("care_unit_guid")],
         # #902: the admin gate needs these, and the blob already carries
         # them. Storing them here is what lets the decision be made from
         # the session without a second SSO round trip per request.

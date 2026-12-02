@@ -11,6 +11,7 @@ from flask import (
     session, redirect, url_for, current_app, flash, g,
 )
 from sqlalchemy import text, func, or_
+from werkzeug.exceptions import HTTPException
 from werkzeug.security import generate_password_hash
 
 from app.models.base import db
@@ -1109,3 +1110,223 @@ def docs_technical_download():
     """Download technical docs as standalone HTML."""
     html = render_template("docs_technical.html", generated=_now_str())
     return _downloadable(html, "ips_technical_documentation.html")
+
+
+# ── "Ändra patientsammanfattning" (operator 2026-12-02) ──────────────────
+#
+# "Lägg in en knapp på Patientsammanfattning (ändra) som tar en till eps för
+#  ändring av olika poster i sammanfattningen. Och tillbaka."
+#
+# Each kind of entry is changed where it LIVES, so the summary stays a
+# representation of one source:
+#   * alert information (AllergyIntolerance, Flag) -> written here, into the
+#     CDR (cdr_alert_write), every change a logged version; eps re-derives;
+#   * diagnoses -> icd11.pdhc (it codes them into the CDR); a link;
+#   * everything else is shown read-only, with where it comes from.
+# "Tillbaka" returns to the page that sent you (dashboard), but only to an
+# origin in SUMMARY_RETURN_ORIGINS -- never an open redirect.
+
+SUMMARY_RETURN_ORIGINS = ("https://dashboard.pdhc.se", "https://record.pdhc.se")
+EDIT_ROLES = frozenset({"doctor", "nurse"})
+_SUMMARY_TYPES = ("AllergyIntolerance", "Flag")
+_SV_ALERT_CAT = {"food": "föda", "medication": "läkemedel", "environment": "miljö",
+                 "biologic": "biologiskt"}
+_SV_CRIT = {"low": "låg", "high": "hög", "unable-to-assess": "kan ej bedömas"}
+_SV_FLAG_CAT = {"clinical": "klinisk", "safety": "säkerhet", "behavioral": "beteende",
+                "contact": "kontakt", "drug": "läkemedel", "diet": "kost"}
+
+
+def safe_return_url(value):
+    """`value` if it is an https URL on an allowed origin, else None."""
+    from urllib.parse import urlsplit
+    v = (value or "").strip()
+    try:
+        u = urlsplit(v)
+    except ValueError:
+        return None
+    if u.scheme != "https" or not u.netloc or "\\" in v or u.username or u.password:
+        return None
+    allowed = current_app.config.get("SUMMARY_RETURN_ORIGINS") or SUMMARY_RETURN_ORIGINS
+    return v if f"{u.scheme}://{u.netloc}".lower() in {o.lower() for o in allowed} else None
+
+
+def patient_care_unit(guid):
+    """The patient's care unit (active assignment's clinic organisation), or None."""
+    row = (PatientClinicAssignment.active_only(
+               db.session.query(Clinic.organisation_guid)
+               .join(PatientClinicAssignment, PatientClinicAssignment.clinic_guid == Clinic.guid)
+               .filter(PatientClinicAssignment.patient_guid == guid))
+           .order_by(PatientClinicAssignment.assigned_at.desc()).first())
+    return (str(row[0]).strip().lower() if row and row[0] else None)
+
+
+def summary_edit_decision(sso_user, unit):
+    """(may_write, role, reason). SU anywhere; else a doctor/nurse affiliated
+    to the patient's care unit (Rule 24). Pure, so it is tested on its own."""
+    sso_user = sso_user or {}
+    if sso_user.get("is_su_admin"):
+        return True, "admin", None
+    if not unit:
+        return False, None, "Patienten har ingen vårdenhet i eps."
+    if "affiliations" not in sso_user:
+        return False, None, "Logga ut och in igen, så att dina vårdenheter följer med."
+    for a in sso_user.get("affiliations") or []:
+        if (str(a.get("care_unit_guid") or "").lower() == unit
+                and str(a.get("role") or "").lower() in EDIT_ROLES):
+            return True, str(a.get("role")).lower(), None
+    return False, None, "Du är inte läkare eller sjuksköterska vid patientens vårdenhet."
+
+
+def _summary_csrf():
+    import secrets
+    tok = session.get("summary_csrf")
+    if not tok:
+        tok = session["summary_csrf"] = secrets.token_urlsafe(24)
+    return tok
+
+
+def _summary_csrf_ok():
+    import hmac
+    a, b = session.get("summary_csrf") or "", request.form.get("csrf") or ""
+    return bool(a) and hmac.compare_digest(a, b)
+
+
+def _alert_rows(guid):
+    """EPS alert rows split into (from the CDR, editable) and (not backed)."""
+    from app.services import cdr_alert_sync as sync
+    from app.services.euips_summary import entry
+    backed, other = [], []
+    rows = db.session.query(FhirResource).filter(
+        FhirResource.patient_guid == guid, FhirResource.status == "active",
+        FhirResource.resource_type.in_(_SUMMARY_TYPES)).all()
+    for r in rows:
+        rj = r.resource_json or {}
+        ident = next((i for i in rj.get("identifier") or []
+                      if i.get("system") == sync.cdr_system(r.resource_type)), None)
+        e = entry(r)
+        e["display"] = e["display"] or (rj.get("code") or {}).get("text") or "—"
+        e["cdr_guid"] = ident.get("value") if ident else None
+        if r.resource_type == "AllergyIntolerance":
+            e["detail"] = ", ".join(x for x in (
+                ", ".join(_SV_ALERT_CAT.get(c, c) for c in rj.get("category") or []),
+                ("kritikalitet " + _SV_CRIT.get(rj.get("criticality"), rj.get("criticality")))
+                if rj.get("criticality") else "") if x)
+            e["open"] = (e["status"] or "active") in ("active",)
+        else:
+            cats = [c.get("code") for cc in rj.get("category") or [] for c in cc.get("coding") or []]
+            e["detail"] = ", ".join(_SV_FLAG_CAT.get(c, c) for c in cats if c)
+            e["open"] = (rj.get("status") or "active") == "active"
+        (backed if e["cdr_guid"] else other).append(e)
+    key = lambda e: (not e["open"], e["display"].lower())  # noqa: E731
+    return sorted(backed, key=key), sorted(other, key=key)
+
+
+def _other_sections(guid):
+    from app.services.euips_summary import entry
+    names = {"Condition": "Diagnoser", "MedicationStatement": "Läkemedel",
+             "Immunization": "Vaccinationer", "Procedure": "Åtgärder",
+             "Observation": "Observationer"}
+    out = {}
+    rows = db.session.query(FhirResource).filter(
+        FhirResource.patient_guid == guid, FhirResource.status == "active",
+        FhirResource.resource_type.in_(tuple(names))).all()
+    for r in rows:
+        e = entry(r)
+        if (e.get("status") or "") == "entered-in-error":
+            continue
+        out.setdefault(names[r.resource_type], []).append(e)
+    return [(n, sorted(out[n], key=lambda e: (e["display"] or "").lower()))
+            for n in names.values() if n in out]
+
+
+@bp.route("/patients/<uuid:guid>/sammanfattning")
+def summary_edit(guid):
+    from app.services import cdr_alert_write as w
+    patient = db.session.get(PatientIndex, guid)
+    if not patient:
+        abort(404)
+    ret = safe_return_url(request.args.get("return"))
+    unit = patient_care_unit(guid)
+    may, _role, why = summary_edit_decision(g.admin_user, unit)
+    backed, other = _alert_rows(guid)
+    icd11 = (current_app.config.get("ICD11_PUBLIC_URL") or "https://icd11.pdhc.se").rstrip("/")
+    log_event("summary_edit.viewed", patient_guid=guid,
+              detail={"may_write": may, "configured": w.is_configured()})
+    db.session.commit()
+    return render_template(
+        "summary_edit.html", patient=patient, ret=ret, may=may, why=why,
+        configured=w.is_configured(), backed=backed, other=other,
+        sections=_other_sections(guid), csrf=_summary_csrf(),
+        icd11_url=f"{icd11}/patient?patient={patient.guid}",
+        alert_cats=_SV_ALERT_CAT, crits=_SV_CRIT, flag_cats=_SV_FLAG_CAT)
+
+
+@bp.route("/patients/<uuid:guid>/sammanfattning/uppmarksamhet", methods=["POST"])
+def summary_edit_alert(guid):
+    from app.services import cdr_alert_write as w
+    patient = db.session.get(PatientIndex, guid)
+    if not patient:
+        abort(404)
+    ret = safe_return_url(request.form.get("return"))
+    back = redirect(url_for("admin.summary_edit", guid=guid, **({"return": ret} if ret else {})))
+    if not _summary_csrf_ok():
+        abort(400, "Formuläret har gått ut. Ladda om sidan.")
+    unit = patient_care_unit(guid)
+    may, role, why = summary_edit_decision(g.admin_user, unit)
+    if not may:
+        log_event("summary_edit.refused", patient_guid=guid, detail={"reason": why})
+        db.session.commit()
+        abort(403, why)
+    if not unit:
+        flash("Patienten har ingen vårdenhet i eps; inget sparades.", "error")
+        return back
+    user = g.admin_user or {}
+    who = {"display": user.get("display_name") or user.get("email") or "okänd",
+           "reference": f"Practitioner/{user.get('user_guid')}"}
+    rtype = request.form.get("resource_type")
+    action = request.form.get("action")
+    if rtype not in _SUMMARY_TYPES or action not in ("create", "end"):
+        abort(400)
+    pg = str(patient.guid)
+    try:
+        if action == "create":
+            if rtype == "AllergyIntolerance":
+                body = w.allergy_body(pg, text=request.form.get("text", ""),
+                                      category=request.form.get("category", ""),
+                                      criticality=request.form.get("criticality", ""),
+                                      recorder=who)
+            else:
+                body = w.flag_body(pg, text=request.form.get("text", ""),
+                                   category=request.form.get("category", ""), author=who)
+            cdr_guid = etag = None
+        else:
+            cdr_guid = request.form.get("cdr_guid") or ""
+            uuid.UUID(cdr_guid)
+            cur, etag = w.current_version(rtype, cdr_guid)
+            if (cur.get("subject") or cur.get("patient") or {}).get("reference") not in (
+                    f"Patient/{pg}",):
+                abort(400)
+            body = w.ended(rtype, cur)
+        counts = w.write(rtype, body, patient_guid=pg, operator_guid=user.get("user_guid") or "",
+                         role=role, patient_unit=unit, cdr_guid=cdr_guid, etag=etag)
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        flash(f"Inget sparades: {exc}.", "error")
+        return back
+    except w.NotConfigured:
+        flash("Skrivning till CDR är inte konfigurerad i eps; inget sparades.", "error")
+        return back
+    except w.Refused as exc:
+        flash(f"CDR nekade ändringen ({exc.status}): {exc}", "error")
+        return back
+    except (w.Unavailable, Exception) as exc:  # noqa: BLE001
+        logger.warning("summary edit failed: %s", exc)
+        flash("CDR kunde inte nås; inget sparades.", "error")
+        return back
+    log_event("summary_edit.saved", patient_guid=guid, resource_type=rtype,
+              detail={"action": action, "cdr_guid": cdr_guid, "sync": counts})
+    db.session.commit()
+    flash("Sparat i CDR. Sammanfattningen och patientkortet är uppdaterade."
+          if action == "create" else "Avslutad i CDR. Sammanfattningen är uppdaterad.", "success")
+    return back

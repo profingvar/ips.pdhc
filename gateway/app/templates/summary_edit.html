@@ -1,0 +1,121 @@
+{% extends "base.html" %}
+{% block title %}Ändra patientsammanfattning — PDHC eps.pdhc{% endblock %}
+
+{% block head %}
+<style>
+  /* Operator 2026-12-02: "Ändra" on the card's Patientsammanfattning lands here. */
+  .se-top { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
+  .se-top h1 { margin:0; font-size:1.25rem; }
+  .se-note { color:var(--text-muted); max-width:70ch; }
+  .se-grid { display:grid; gap:16px; grid-template-columns:repeat(auto-fit, minmax(22rem, 1fr)); align-items:start; }
+  .se-grid > * { min-width:0; }
+  .se-list { list-style:none; margin:0; padding:0; display:grid; gap:6px; }
+  .se-item { display:flex; justify-content:space-between; gap:10px; align-items:flex-start;
+             border-bottom:1px solid var(--border); padding:6px 0; }
+  .se-item.is-ended { color:var(--text-muted); }
+  .se-item form { margin:0; }
+  .se-meta { color:var(--text-muted); font-size:0.9em; }
+  .se-form { display:grid; gap:8px; grid-template-columns:repeat(auto-fit, minmax(9rem, 1fr)); align-items:end; margin-top:10px; }
+  .se-src { font-size:0.85em; color:var(--text-muted); margin:4px 0 8px; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="se-top">
+  <h1>Ändra patientsammanfattning — {{ patient.given_name or '' }} {{ patient.family_name or '' }}</h1>
+  {% if ret %}
+  <a href="{{ ret }}" class="btn btn-secondary" id="se-back"><i data-lucide="arrow-left"></i> Tillbaka</a>
+  {% else %}
+  <a href="{{ url_for('admin.patient_detail', guid=patient.guid) }}" class="btn btn-secondary" id="se-back"><i data-lucide="arrow-left"></i> Tillbaka till patienten</a>
+  {% endif %}
+</div>
+<p class="se-note">Varje uppgift ändras där den hör hemma. Ändringen sparas som en ny,
+  loggad version och sammanfattningen och patientkortet följer automatiskt.
+  Ingenting raderas: det som inte längre gäller avslutas.</p>
+
+{% if not may %}
+<div class="flash flash-info">Du kan se men inte ändra: {{ why }}</div>
+{% elif not configured %}
+<div class="flash flash-error">Skrivning till CDR är inte konfigurerad i eps. Inget kan sparas än.</div>
+{% endif %}
+
+<div class="se-grid">
+{% for rtype, title, src in [("AllergyIntolerance", "Allergier och intoleranser", "Sparas i CDR"),
+                             ("Flag", "Uppmärksamhetsflaggor", "Sparas i CDR")] %}
+  <section class="card" aria-labelledby="se-{{ rtype }}">
+    <h2 class="section-heading" id="se-{{ rtype }}">{{ title }}</h2>
+    <p class="se-src">{{ src }}</p>
+    {% set items = backed | selectattr("resource_type", "equalto", rtype) | list %}
+    {% if items %}
+    <ul class="se-list">
+      {% for e in items %}
+      <li class="se-item{% if not e.open %} is-ended{% endif %}">
+        <div><strong>{{ e.display }}</strong>{% if not e.open %} (avslutad){% endif %}
+          {% if e.detail %}<div class="se-meta">{{ e.detail }}</div>{% endif %}
+          {% if e.set_by and e.set_by.display %}<div class="se-meta">Registrerad av {{ e.set_by.display }}{% if e.set_by.date %}, {{ e.set_by.date[:10] }}{% endif %}</div>{% endif %}
+        </div>
+        {% if may and configured and e.open %}
+        <form method="post" action="{{ url_for('admin.summary_edit_alert', guid=patient.guid) }}">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="return" value="{{ ret or '' }}">
+          <input type="hidden" name="resource_type" value="{{ rtype }}">
+          <input type="hidden" name="action" value="end">
+          <input type="hidden" name="cdr_guid" value="{{ e.cdr_guid }}">
+          <button class="btn btn-sm btn-secondary" type="submit">Avsluta</button>
+        </form>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="se-meta">Inget registrerat.</p>
+    {% endif %}
+    {% set legacy = other | selectattr("resource_type", "equalto", rtype) | list %}
+    {% if legacy %}
+    <p class="se-src">Ej förankrade i CDR (kan inte ändras här):
+      {% for e in legacy %}{{ e.display }}{% if not loop.last %}, {% endif %}{% endfor %}</p>
+    {% endif %}
+    {% if may and configured %}
+    <form class="se-form" method="post" action="{{ url_for('admin.summary_edit_alert', guid=patient.guid) }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="return" value="{{ ret or '' }}">
+      <input type="hidden" name="resource_type" value="{{ rtype }}">
+      <input type="hidden" name="action" value="create">
+      <div class="form-group"><label for="se-{{ rtype }}-text">{{ "Ämne" if rtype == "AllergyIntolerance" else "Text" }}</label>
+        <input id="se-{{ rtype }}-text" name="text" class="form-control" required maxlength="200"
+               placeholder="{{ 't.ex. Penicillin' if rtype == 'AllergyIntolerance' else 't.ex. Bärare av MRSA' }}"></div>
+      <div class="form-group"><label for="se-{{ rtype }}-cat">Kategori</label>
+        <select id="se-{{ rtype }}-cat" name="category" class="form-control">
+          {% for k, v in (alert_cats if rtype == "AllergyIntolerance" else flag_cats).items() %}
+          <option value="{{ k }}">{{ v }}</option>{% endfor %}
+        </select></div>
+      {% if rtype == "AllergyIntolerance" %}
+      <div class="form-group"><label for="se-crit">Kritikalitet</label>
+        <select id="se-crit" name="criticality" class="form-control">
+          {% for k, v in crits.items() %}<option value="{{ k }}"{% if k == 'high' %} selected{% endif %}>{{ v }}</option>{% endfor %}
+        </select></div>
+      {% endif %}
+      <button class="btn btn-primary" type="submit">Lägg till</button>
+    </form>
+    {% endif %}
+  </section>
+{% endfor %}
+
+  <section class="card" aria-labelledby="se-dx">
+    <h2 class="section-heading" id="se-dx">Diagnoser</h2>
+    <p class="se-src">Ändras i icd11.pdhc (som skriver dem i CDR): Avsluta eller Felregistrerad per diagnos.</p>
+    <p><a class="btn btn-sm" id="se-icd11" href="{{ icd11_url }}">Öppna diagnoslistan i icd11</a></p>
+  </section>
+
+  {% for name, items in sections if name != "Diagnoser" %}
+  <section class="card" aria-label="{{ name }}">
+    <h2 class="section-heading">{{ name }}</h2>
+    <p class="se-src">Visas här, ändras i källsystemet.</p>
+    <ul class="se-list">
+      {% for e in items %}<li class="se-item"><span>{{ e.display or "—" }}</span>
+        <span class="se-meta">{{ (e.date or "")[:10] }}</span></li>{% endfor %}
+    </ul>
+  </section>
+  {% endfor %}
+</div>
+{% endblock %}
