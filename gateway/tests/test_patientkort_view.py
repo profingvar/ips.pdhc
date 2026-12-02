@@ -340,8 +340,10 @@ def test_admin_page_renders_card_above_administration(client, seeded):
     assert "demo.caller (service)" in card                 # the audit actor, in the pop-out
     assert "Inga registrerade" in card
     # Administration still fully there.
-    for marker in ("Add Clinical Resource", "Create IPS Card", "Byt klinik", "Registerdata"):
+    for marker in ("Create IPS Card", "Byt klinik", "Registerdata"):
         assert marker in admin
+    # Operator 2026-12-02: the eps-only add-resource form is gone.
+    assert "Add Clinical Resource" not in admin
 
 
 def _pop_texts(html):

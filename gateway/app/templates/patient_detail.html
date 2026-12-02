@@ -104,36 +104,8 @@
 
 <hr class="section-break">
 
-{# ── Add Clinical Resource ─────────────────────────────────── #}
 <h2 class="section-heading">FHIR Resources</h2>
-
-<div class="card mb-2">
-  <h3><i data-lucide="plus-circle"></i> Add Clinical Resource</h3>
-  <form method="post" action="{{ url_for('admin.add_resource', guid=patient.guid) }}">
-    <div class="pd-form-grid pd-form-grid--4">
-      <div class="form-group" style="margin:0">
-        <label for="resource_type">Type</label>
-        <select id="resource_type" name="resource_type" class="form-control">
-          <option value="Condition">Condition</option>
-          <option value="MedicationStatement">MedicationStatement</option>
-          <option value="AllergyIntolerance">AllergyIntolerance</option>
-          <option value="Observation">Observation</option>
-          <option value="Immunization">Immunization</option>
-          <option value="Procedure">Procedure</option>
-        </select>
-      </div>
-      <div class="form-group" style="margin:0">
-        <label for="code_text">Display text</label>
-        <input type="text" id="code_text" name="code_text" class="form-control" placeholder="e.g. Diabetes mellitus" required>
-      </div>
-      <div class="form-group" style="margin:0">
-        <label for="code_value">Code (SNOMED/ATC)</label>
-        <input type="text" id="code_value" name="code_value" class="form-control" placeholder="e.g. 73211009">
-      </div>
-      <button type="submit" class="btn btn-primary"><i data-lucide="plus"></i> Add</button>
-    </div>
-  </form>
-</div>
+<p class="text-muted">Uppgifter läggs in där de hör hemma och sparas i CDR: allergier och flaggor via "Ändra" på Patientsammanfattning, diagnoser i icd11, mätvärden via beställd vård.</p>
 
 {% if resources %}
 <div class="card">

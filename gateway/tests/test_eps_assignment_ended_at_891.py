@@ -167,6 +167,21 @@ class TestTheRosterHonoursIt:
         assert names.count("Återsson") == 1, names
 
 
+    def test_an_ARCHIVED_patient_is_not_on_the_roster(self, client, db):
+        """Operator 2026-12-02: an archived patient must not come up in the
+        dashboard's list, which reads this roster. The open-assignment test
+        above is the control."""
+        p, c = _seed_patient(db, family="Arkivsson"), _clinic(db)
+        q = _seed_patient(db, family="Aktivsson")
+        p.archived_at = NOW
+        db.session.add_all([PatientClinicAssignment(patient_guid=p.guid, clinic_guid=c.guid),
+                            PatientClinicAssignment(patient_guid=q.guid, clinic_guid=c.guid)])
+        db.session.commit()
+        names = [r["family_name"] for r in
+                 client.get(f"/api/v1/clinics/{c.guid}/patients").get_json()]
+        assert "Arkivsson" not in names and "Aktivsson" in names, names
+
+
 class TestTheInventoryRecordsEverySite:
     """These two tests asserted the three AUTHORISATION paths were still HELD,
     which was true for as long as #891 was the latest word. #899(b) flipped

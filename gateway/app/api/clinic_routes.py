@@ -180,6 +180,9 @@ def list_clinic_patients(guid):
         )
         .filter(PatientClinicAssignment.clinic_guid == clinic.guid)
         .filter(PatientIndex.is_active.is_(True))
+        # Operator 2026-12-02: an ARCHIVED patient is not on the roster
+        # (dashboard's patient list and sim's cohorts both read it).
+        .filter(PatientIndex.archived_at.is_(None))
         .order_by(PatientIndex.family_name, PatientIndex.given_name)
         .all()
     )

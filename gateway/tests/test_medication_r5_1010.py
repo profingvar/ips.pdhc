@@ -45,18 +45,18 @@ def test_no_known_medications_is_still_recognised_as_absent(client, db):
     assert all(m["status"] == "recorded" for m in absent)
 
 
-def test_the_admin_form_writes_R5(client, db):
+def test_the_admin_add_resource_door_is_GONE(client, db):
+    """Operator 2026-12-02: data is entered where it belongs and saved in the
+    CDR; eps's own add-resource form wrote eps-only rows and is removed."""
     _generate(client, _clinic(db), 1, skip=True)
     p = _db.session.query(PatientIndex).first()
+    n = len(_meds())
     r = client.post(f"/admin/patients/{p.guid}/add-resource", data={
-        "resource_type": "MedicationStatement", "code_text": "metformin",
-        "code_system": "http://www.whocc.no/atc", "code_value": "A10BA02"})
-    assert r.status_code in (302, 200)
-    m, = [x for x in _meds() if "A10BA02" in str(x.get("medication"))]
-    assert m["status"] == "recorded"
-    assert m["medication"] == {"concept": {
-        "coding": [{"system": "http://www.whocc.no/atc", "code": "A10BA02", "display": "metformin"}],
-        "text": "metformin"}}
+        "resource_type": "MedicationStatement", "code_text": "metformin"})
+    assert r.status_code in (404, 405)
+    assert len(_meds()) == n
+    page = client.get(f"/admin/patients/{p.guid}").get_data(as_text=True)
+    assert "add-resource" not in page
 
 
 class _Row:

@@ -27,7 +27,7 @@ the answer is that sso does NOT gate it:
 So any authenticated platform user who completed ips's SSO callback —
 **a patient included** — obtained the whole admin surface. That is 23
 routes, of which TEN are writes: create patient, archive, unarchive,
-add-resource, create-card, create-snapshot, push-snapshot,
+create-card, create-snapshot, push-snapshot,
 create-destination, mock-data and ``mock-data/purge``, which deletes
 patients, clinical resources and clinic assignments.
 
