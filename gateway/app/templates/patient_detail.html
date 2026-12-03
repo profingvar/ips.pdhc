@@ -54,18 +54,28 @@
       <span class="detail-label">Created</span>
       <span class="detail-value">{{ patient.created_at.strftime('%Y-%m-%d %H:%M') if patient.created_at else '—' }}</span>
     </div>
-    {% if may_edit_name %}
-    <details class="pd-name-edit" id="pd-name-edit">
-      <summary>Ändra namn (SU)</summary>
-      <form method="post" action="{{ url_for('admin.edit_patient_name', guid=patient.guid) }}" class="pd-form-grid pd-form-grid--3">
+    {% if may_edit_identity %}
+    <details class="pd-name-edit" id="pd-identity-edit">
+      <summary>Ändra personuppgifter (SU)</summary>
+      <form method="post" action="{{ url_for('admin.edit_patient_identity', guid=patient.guid) }}" class="pd-form-grid pd-form-grid--3">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <div class="form-group"><label for="pd-given">Förnamn</label>
           <input id="pd-given" name="given" class="form-control" required maxlength="100" value="{{ patient.given_name or '' }}"></div>
         <div class="form-group"><label for="pd-family">Efternamn</label>
           <input id="pd-family" name="family" class="form-control" required maxlength="100" value="{{ patient.family_name or '' }}"></div>
-        <button class="btn btn-primary" type="submit">Spara namn</button>
+        <div class="form-group"><label for="pd-pnr">Personnummer</label>
+          <input id="pd-pnr" name="personnummer" class="form-control" maxlength="13" placeholder="ÅÅÅÅMMDD-NNNN" value="{{ patient.identifier_value or '' }}"></div>
+        <div class="form-group"><label for="pd-birth">Födelsedatum</label>
+          <input id="pd-birth" name="birth_date" type="date" class="form-control" value="{{ patient.birth_date.isoformat() if patient.birth_date else '' }}"></div>
+        <div class="form-group"><label for="pd-gender">Kön</label>
+          <select id="pd-gender" name="gender" class="form-control">
+            {% for k, t in genders.items() %}<option value="{{ k }}"{% if (patient.gender or 'unknown') == k %} selected{% endif %}>{{ t }}</option>{% endfor %}
+          </select></div>
+        <button class="btn btn-primary" type="submit">Spara</button>
       </form>
-      <p class="text-muted" style="font-size:.9em">Sparas som en ny version av patientposten och loggas med ditt namn.</p>
+      <p class="text-muted" style="font-size:.9em">Sparas som en ny version av patientposten och loggas med ditt namn.
+        Personnumret måste vara syntetiskt (fel kontrollsiffra), stämma med födelsedatumet och inte användas av någon annan patient.
+        Lämnas födelsedatum tomt tas det från personnumret.</p>
     </details>
     {% endif %}
   </div>

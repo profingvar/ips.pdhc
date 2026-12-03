@@ -354,7 +354,7 @@ def create_patient():
 
 #: Audit events that WRITE a patient or its resources — the only ones the
 #: patient card's provenance reads. Reads (summary, export) are not origin.
-_PK_WRITE_EVENTS = ("fhir_create", "fhir_update", "clinic_patient_create", "patient.name_changed",
+_PK_WRITE_EVENTS = ("fhir_create", "fhir_update", "clinic_patient_create", "patient.identity_changed",
                     "patient_self_registered", "patient_registered_at_unit",
                     "patient.assigned", "patient.assignment_ended")
 
@@ -520,7 +520,8 @@ def patient_detail(guid):
         open_assignments=open_assignments,
         all_clinics=all_clinics,
         patient=patient,
-        may_edit_name=bool((g.admin_user or {}).get("is_su_admin")),
+        may_edit_identity=bool((g.admin_user or {}).get("is_su_admin")),
+        genders=GENDERS,
         csrf=_summary_csrf(),
         resources=resources,
         cards=cards,
@@ -530,62 +531,139 @@ def patient_detail(guid):
     )
 
 
-# ── Ändra namn — SU only (operator 2026-12-03) ──────────────
+# ── Ändra personuppgifter — SU only (operator 2026-12-03) ───
 #
-# The patient card's identity half (name) had no edit at all. Only an SU
-# admin may change it: a name is identity, not care data, and a wrong edit
-# makes the patient findable under the wrong name on every list. The change
-# is a NEW version of the Patient resource (update_resource is append-only,
-# #934), which re-syncs patient_index and the state facts, so every list and
-# the card follow at once. The audit row names who did it; the card's
-# history shows that the name changed (which fields, never from what to what).
+# The patient card's identity half (name, then personnummer, birth date and
+# sex) had no edit at all. Only an SU admin may change it: it is identity,
+# not care data, and a wrong edit makes the patient findable under the wrong
+# name or number on every list. The change is a NEW version of the Patient
+# resource (update_resource is append-only, #934), which re-syncs
+# patient_index and the state facts, so every list and the card follow at
+# once. The audit row names who did it and WHICH fields changed (never from
+# what to what, like the card's history).
+#
+# Stricter than create, on purpose: create WARNS about a questionable
+# personnummer so the rest of a new record is not lost; an edit has nothing
+# else to lose, so it REFUSES — malformed, a real-format number (synthetic
+# only, #405/#990), a date that contradicts the birth date, or a number
+# another patient already holds (archived ones included). An existing
+# personnummer cannot be blanked here.
 
 NAME_MAX = 100
+GENDERS = {"female": "Kvinna", "male": "Man", "other": "Annat", "unknown": "Okänt"}
 
 
-@bp.route("/patients/<uuid:guid>/name", methods=["POST"])
-def edit_patient_name(guid):
+def identity_problems(form, *, current_pnr, patient_guid):
+    """(clean values, list of Swedish refusals). Pure apart from the
+    duplicate lookup, so the rules are tested on their own."""
+    from datetime import date as _date
+    out, bad = {}, []
+    out["given"] = " ".join((form.get("given") or "").split())
+    out["family"] = " ".join((form.get("family") or "").split())
+    if not out["given"] or not out["family"]:
+        bad.append("Både förnamn och efternamn krävs.")
+    if len(out["given"]) > NAME_MAX or len(out["family"]) > NAME_MAX:
+        bad.append(f"Namnet får vara högst {NAME_MAX} tecken.")
+    g_ = (form.get("gender") or "").strip().lower()
+    if g_ not in GENDERS:
+        bad.append("Välj kön i listan.")
+    out["gender"] = g_
+    bd = (form.get("birth_date") or "").strip()
+    birth = None
+    if bd:
+        try:
+            birth = _date.fromisoformat(bd)
+        except ValueError:
+            bad.append("Födelsedatum ska skrivas ÅÅÅÅ-MM-DD.")
+        else:
+            if birth > _date.today():
+                bad.append("Födelsedatum kan inte ligga i framtiden.")
+    raw = (form.get("personnummer") or "").strip()
+    out["personnummer"] = None
+    if not raw:
+        if current_pnr:
+            bad.append("Ett personnummer kan inte tas bort här.")
+    else:
+        n = pnr.normalise(raw)
+        problem = pnr.policy_problem(n or raw, birth=birth)
+        if problem:
+            bad.append(f"Personnumret godtogs inte: {problem}")
+        else:
+            out["personnummer"] = n
+            if birth is None:      # derive it: the number carries the date
+                birth = _date(int(n[:4]), int(n[4:6]), int(n[6:8]))
+            taken = (db.session.query(PatientIndex)
+                     .filter(PatientIndex.identifier_value == n,
+                             PatientIndex.guid != patient_guid).first())
+            if taken is not None:
+                bad.append("Personnumret används redan av en annan patient i eps"
+                           " (arkiverade räknas med).")
+    out["birth_date"] = birth.isoformat() if birth else None
+    return out, bad
+
+
+@bp.route("/patients/<uuid:guid>/identity", methods=["POST"])
+def edit_patient_identity(guid):
     patient = db.session.get(PatientIndex, guid)
     if not patient:
         abort(404)
     user = g.admin_user or {}
     if not user.get("is_su_admin"):
-        log_event("patient.name_change_refused", patient_guid=guid,
+        log_event("patient.identity_change_refused", patient_guid=guid,
                   detail={"reason": "not_su_admin"})
         db.session.commit()
         abort(403)
     if not _summary_csrf_ok():
         abort(400)
-    given = " ".join((request.form.get("given") or "").split())
-    family = " ".join((request.form.get("family") or "").split())
     back = redirect(url_for("admin.patient_detail", guid=guid))
-    if not given or not family or len(given) > NAME_MAX or len(family) > NAME_MAX:
-        flash(f"Både förnamn och efternamn krävs (högst {NAME_MAX} tecken). Inget sparades.", "error")
-        return back
     cur = read_resource("Patient", patient.resource_id)
     if cur is None:
         flash("Patientposten saknas i eps. Inget sparades.", "error")
         return back
     rj = copy.deepcopy(cur.resource_json or {})
+    ids = list(rj.get("identifier") or [])
+    cur_pnr = next((i.get("value") for i in ids
+                    if i.get("system") == pnr.PERSONNUMMER_SYSTEM), None)
+    v, bad = identity_problems(request.form, current_pnr=cur_pnr, patient_guid=guid)
+    if bad:
+        flash("Inget sparades. " + " ".join(bad), "error")
+        return back
     names = list(rj.get("name") or [])
     old = names[0] if names else {}
-    if " ".join(old.get("given") or []) == given and (old.get("family") or "") == family:
-        flash("Namnet är oförändrat. Inget sparades.", "info")
+    before = {"given": " ".join(old.get("given") or []), "family": old.get("family") or "",
+              "identifier": cur_pnr, "birthDate": rj.get("birthDate"),
+              "gender": rj.get("gender") or "unknown"}
+    after = {"given": v["given"], "family": v["family"],
+             "identifier": v["personnummer"] or cur_pnr,
+             "birthDate": v["birth_date"], "gender": v["gender"]}
+    fields = [k for k in before if (before[k] or None) != (after[k] or None)]
+    if not fields:
+        flash("Inget är ändrat. Inget sparades.", "info")
         return back
-    new = {k: v for k, v in old.items() if k != "text"}
-    new.update({"use": old.get("use") or "official", "family": family, "given": given.split(" ")})
+    new = {k: x for k, x in old.items() if k != "text"}
+    new.update({"use": old.get("use") or "official", "family": v["family"],
+                "given": v["given"].split(" ")})
     rj["name"] = [new] + names[1:]
-    fields = [f for f, a, b in (("given", " ".join(old.get("given") or []), given),
-                                ("family", old.get("family") or "", family)) if a != b]
+    rj["gender"] = v["gender"]
+    if v["birth_date"]:
+        rj["birthDate"] = v["birth_date"]
+    else:
+        rj.pop("birthDate", None)
+    if "identifier" in fields:
+        # The personnummer goes FIRST: patient_index reads identifier[0].
+        rest = [i for i in ids if i.get("system") != pnr.PERSONNUMMER_SYSTEM]
+        rj["identifier"] = [{"system": pnr.PERSONNUMMER_SYSTEM,
+                             "value": v["personnummer"]}] + rest
     version = update_resource("Patient", patient.resource_id, rj)
-    row = log_event("patient.name_changed", patient_guid=guid, resource_type="Patient",
+    row = log_event("patient.identity_changed", patient_guid=guid, resource_type="Patient",
                     resource_guid=version.guid,
                     detail={"fields": fields, "version": version.version_id})
     row.actor_type = "user"
     row.actor_guid = _uuid_or_none(user.get("user_guid"))
     row.actor_label = user.get("display_name") or user.get("email") or "SU-admin"
     db.session.commit()
-    flash("Namnet är ändrat. Ändringen är loggad och syns på alla listor och kortet.", "success")
+    flash("Personuppgifterna är ändrade. Ändringen är loggad och syns på alla listor och kortet.",
+          "success")
     return back
 
 
