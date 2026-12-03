@@ -371,7 +371,7 @@ def _pk_version(r):
             "created_at": r.created_at, "resource_json": r.resource_json}
 
 
-def _patientkort(patient, *, block_detail_visible=None):
+def _patientkort(patient, *, block_detail_visible=None, corrections_visible=False):
     """eps's half of the patient card: models -> the plain input that
     `patientkort_view.build` documents. A port to dashboard/record writes its
     own version of THIS function and copies the rest unchanged.
@@ -457,7 +457,7 @@ def _patientkort(patient, *, block_detail_visible=None):
         logger.exception("patientkort: euips summary failed for a patient")
         sections = None
 
-    return patientkort_view.build(
+    pk = patientkort_view.build(
         {"guid": str(guid), "fhir_id": patient.resource_id,
          "family_name": patient.family_name, "given_name": patient.given_name,
          "birth_date": patient.birth_date, "gender": patient.gender,
@@ -479,6 +479,24 @@ def _patientkort(patient, *, block_detail_visible=None):
                                  for a, c in all_assign],
                  "assignment_audits": [a for a in audits if a["event_type"] in
                                        ("patient.assigned", "patient.assignment_ended")]})
+    # Operator 2026-12-03: the patient's OPEN correction requests are shown on
+    # the card to an SU only — the caller decides (`corrections_visible`), so a
+    # non-SU reader's card never carries them at all, not merely hides them.
+    pk["corrections"] = _open_corrections(guid) if corrections_visible else None
+    return pk
+
+
+def _open_corrections(guid):
+    from app.models.identity_correction_request import (
+        CORRECTION_FIELDS, IdentityCorrectionRequest)
+    rows = (db.session.query(IdentityCorrectionRequest)
+            .filter(IdentityCorrectionRequest.patient_guid == guid,
+                    IdentityCorrectionRequest.status == "open").all())
+    if not rows:
+        return None
+    asked = {f for r in rows for f in (r.fields or [])}
+    return {"open": len(rows),
+            "fields": [CORRECTION_FIELD_LABELS[f] for f in CORRECTION_FIELDS if f in asked]}
 
 
 @bp.route("/patients/<uuid:guid>")
@@ -516,7 +534,7 @@ def patient_detail(guid):
 
     return render_template(
         "patient_detail.html",
-        pk=_patientkort(patient),
+        pk=_patientkort(patient, corrections_visible=bool((g.admin_user or {}).get("is_su_admin"))),
         open_assignments=open_assignments,
         all_clinics=all_clinics,
         patient=patient,

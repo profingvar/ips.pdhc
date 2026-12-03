@@ -65,3 +65,5 @@
 - 2026-12-03 gateway/app/templates/_patientkort.html, static/css/patientkort.css, app/admin.py, patient_detail.html — card link "Ändra personuppgifter" (SU), return flow
 
 - 2026-12-03 app/models/identity_correction_request.py, migrations/add_identity_correction_requests.sql, app/api/patient_identity_corrections_routes.py, app/services/auth_service.py, app/services/patient_extract.py, app/admin.py, app/__init__.py, app/models/__init__.py, templates (patient_detail, base, dashboard, identity_corrections), tests/test_identity_corrections.py, tests/test_patient_extract_1059.py — patient asks for identity correction, SU handles
+
+- 2026-12-03 gateway/app/admin.py (_open_corrections), app/api/patient_routes.py, app/templates/_patientkort.html, tests/test_patientkort_api.py — open correction requests on the card, SU only

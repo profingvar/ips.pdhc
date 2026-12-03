@@ -1316,7 +1316,8 @@ def patientkort(guid):
         return refused
 
     pk = _patientkort(patient, block_detail_visible=(
-        None if px.is_admin() else _scope_visible_to_caller))
+        None if px.is_admin() else _scope_visible_to_caller),
+        corrections_visible=px.is_admin())       # SU only (operator 2026-12-03)
 
     log_event("patientkort_read", patient_guid=patient.guid,
               detail={"entries": sum(s["count"] for s in pk["sections"]
