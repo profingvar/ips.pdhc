@@ -365,7 +365,11 @@ def test_identity_corrections_are_exported_without_the_number_in_free_text(body)
 
 
 def test_free_text_redaction_covers_both_number_shapes():
-    for raw in ("19121212-1212", "191212121212", "121212-1212", "1212121212", "121212+1212"):
+    from datetime import date
+    from app.services.personnummer import build_synthetic
+    full = build_synthetic(date(1980, 5, 17))           # ÅÅÅÅMMDD-NNNN, synthetic
+    d8, nnnn = full[:8], full[9:]
+    for raw in (full, d8 + nnnn, f"{d8[2:]}-{nnnn}", d8[2:] + nnnn, f"{d8[2:]}+{nnnn}"):
         assert ex.redact_personnummer_text(f"a {raw} b") == f"a {ex.REMOVED_PNR_TEXT} b", raw
     for keep in ("070-0000000", "2026-12-03", "12345", None):   # controls
         assert ex.redact_personnummer_text(keep) == keep
