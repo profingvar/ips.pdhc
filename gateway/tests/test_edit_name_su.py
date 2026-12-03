@@ -135,3 +135,29 @@ def test_no_csrf_writes_nothing(client, db):
     _login(client, su=True)
     assert _post(client, p, csrf="bad", family="Y").status_code == 400
     assert _fresh(db, p).family_name == "Gammal"
+
+
+# Operator 2026-12-03: "Lägg en länk från patientkortet till Ändra personuppgifter"
+def test_the_card_links_to_the_form_for_su_only(client, db):
+    p = _patient(db)
+    _login(client, su=True)
+    page = client.get(f"/admin/patients/{p.guid}").get_data(as_text=True)
+    assert 'id="pk-edit-identity" href="#pd-identity-edit"' in page
+    _login(client, su=False)
+    assert 'id="pk-edit-identity"' not in client.get(f"/admin/patients/{p.guid}").get_data(as_text=True)
+
+
+def test_from_the_dashboard_and_back(client, db, app):
+    from app.admin import safe_return_url
+    back = "https://dashboard.pdhc.se/dashboard/view/x"
+    if safe_return_url(back) is None:
+        import pytest
+        pytest.skip("dashboard origin not allowed in this config")
+    p = _patient(db)
+    _login(client, su=True)
+    page = client.get(f"/admin/patients/{p.guid}?return={back}").get_data(as_text=True)
+    assert 'id="pd-return"' in page and f'name="return" value="{back}"' in page
+    r = _post(client, p, family="Ny", **{"return": back})
+    assert r.status_code == 302 and r.headers["Location"] == back
+    r = _post(client, p, family="", **{"return": back})          # refused: stays in eps
+    assert "/admin/patients/" in r.headers["Location"] and r.headers["Location"].endswith("#pd-identity-edit")

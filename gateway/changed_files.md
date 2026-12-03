@@ -61,3 +61,5 @@
 - 2026-12-03 gateway/app/admin.py, gateway/app/templates/patient_detail.html, gateway/tests/test_edit_name_su.py — SU-only name edit
 
 - 2026-12-03 gateway/app/admin.py, gateway/app/templates/patient_detail.html, gateway/tests/test_edit_name_su.py — SU identity edit: personnummer, födelsedatum, kön
+
+- 2026-12-03 gateway/app/templates/_patientkort.html, static/css/patientkort.css, app/admin.py, patient_detail.html — card link "Ändra personuppgifter" (SU), return flow

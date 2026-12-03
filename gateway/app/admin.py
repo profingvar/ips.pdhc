@@ -521,6 +521,8 @@ def patient_detail(guid):
         all_clinics=all_clinics,
         patient=patient,
         may_edit_identity=bool((g.admin_user or {}).get("is_su_admin")),
+        edit_identity_url=("#pd-identity-edit" if (g.admin_user or {}).get("is_su_admin") else None),
+        ret=safe_return_url(request.args.get("return")),
         genders=GENDERS,
         csrf=_summary_csrf(),
         resources=resources,
@@ -615,7 +617,9 @@ def edit_patient_identity(guid):
         abort(403)
     if not _summary_csrf_ok():
         abort(400)
-    back = redirect(url_for("admin.patient_detail", guid=guid))
+    ret = safe_return_url(request.form.get("return"))
+    back = redirect(url_for("admin.patient_detail", guid=guid, **({"return": ret} if ret else {}))
+                    + "#pd-identity-edit")
     cur = read_resource("Patient", patient.resource_id)
     if cur is None:
         flash("Patientposten saknas i eps. Inget sparades.", "error")
@@ -664,7 +668,7 @@ def edit_patient_identity(guid):
     db.session.commit()
     flash("Personuppgifterna är ändrade. Ändringen är loggad och syns på alla listor och kortet.",
           "success")
-    return back
+    return redirect(ret) if ret else back
 
 
 def _uuid_or_none(v):

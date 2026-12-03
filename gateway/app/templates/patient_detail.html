@@ -21,7 +21,8 @@
 
 {% block content %}
 <div class="pd-back">
-  <a href="{{ url_for('admin.patients') }}" class="btn btn-secondary"><i data-lucide="arrow-left"></i> Tillbaka till patientlistan</a>
+  {% if ret %}<a href="{{ ret }}" class="btn btn-secondary" id="pd-return"><i data-lucide="arrow-left"></i> Tillbaka</a>
+  {% else %}<a href="{{ url_for('admin.patients') }}" class="btn btn-secondary"><i data-lucide="arrow-left"></i> Tillbaka till patientlistan</a>{% endif %}
 </div>
 
 {% include "_patientkort.html" %}
@@ -59,6 +60,7 @@
       <summary>Ändra personuppgifter (SU)</summary>
       <form method="post" action="{{ url_for('admin.edit_patient_identity', guid=patient.guid) }}" class="pd-form-grid pd-form-grid--3">
         <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="return" value="{{ ret or '' }}">
         <div class="form-group"><label for="pd-given">Förnamn</label>
           <input id="pd-given" name="given" class="form-control" required maxlength="100" value="{{ patient.given_name or '' }}"></div>
         <div class="form-group"><label for="pd-family">Efternamn</label>
@@ -77,6 +79,14 @@
         Personnumret måste vara syntetiskt (fel kontrollsiffra), stämma med födelsedatumet och inte användas av någon annan patient.
         Lämnas födelsedatum tomt tas det från personnumret.</p>
     </details>
+    <script>
+      // The card's "Ändra personuppgifter" lands on #pd-identity-edit: open it.
+      (function () {
+        var d = document.getElementById("pd-identity-edit");
+        function sync() { if (location.hash === "#pd-identity-edit") { d.open = true; d.scrollIntoView({block: "center"}); } }
+        sync(); window.addEventListener("hashchange", sync);
+      })();
+    </script>
     {% endif %}
   </div>
 
