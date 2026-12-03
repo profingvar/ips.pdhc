@@ -54,6 +54,7 @@
           {% if e.code %}<span class="se-meta"><code>{{ e.code }}</code></span>{% endif %}
           {% if e.detail %}<div class="se-meta">{{ e.detail }}</div>{% endif %}
           <div class="se-meta se-by">Registrerad av {% if e.set_by and (e.set_by.name or e.set_by.reference) %}{{ e.set_by.name or e.set_by.reference }}{% if e.set_by.at %}, {{ e.set_by.at[:10] }}{% endif %}{% else %}— uppgift saknas{% endif %}</div>
+          {% if e.ended_by and (e.ended_by.name or e.ended_by.reference) %}<div class="se-meta se-ended">{{ "Felregistrerad" if e.error else "Avslutad" }} av {{ e.ended_by.name or e.ended_by.reference }}{% if e.ended_by.at %}, {{ e.ended_by.at[:10] }}{% endif %}</div>{% endif %}
         </div>
         {% if may and configured and e.open %}
         <form method="post" action="{{ url_for('admin.summary_edit_alert', guid=patient.guid) }}">

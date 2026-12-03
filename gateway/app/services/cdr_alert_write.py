@@ -253,8 +253,29 @@ def device_body(patient_guid: str, *, text: str, author: dict, code: str | None 
     return body
 
 
-def ended(rtype: str, current: dict, when: str | None = None) -> dict:
+#: Operator 2026-12-02 ("Visa även vem som avslutade en post på kortet"): the
+#: version that ENDS an entry names who ended it and when. A complex extension,
+#: so the ORIGINAL author stays where it was (Flag.author, participant, ...).
+#: icd11.pdhc stamps the same extension on an ended diagnosis.
+ENDED_BY_URL = "urn:pdhc:fhir:extension:ended-by"   # = cdr_condition_derivation.ENDED_BY_URL
+
+
+def ended_by_extension(who: dict, when: str) -> dict:
+    """The `ended-by` extension: `who` (valueReference) and `when`."""
+    if not isinstance(who, dict) or not (who.get("reference") or who.get("display")):
+        raise ValueError("den som avslutar kan inte anges, så inget avslut skrivs")
+    return {"url": ENDED_BY_URL, "extension": [
+        {"url": "who", "valueReference": dict(who)},
+        {"url": "when", "valueDateTime": when}]}
+
+
+def ended(rtype: str, current: dict, when: str | None = None, *, by: dict | None = None) -> dict:
     """The next version of `current` that ENDS it (never a delete).
+
+    `by` is the author Reference of whoever ends it (`author_of(user)`); it is
+    REQUIRED -- an end with no identity is refused (ValueError), as a create
+    is. It is stamped as the `ended-by` extension (who + when); the entry's
+    original author is left untouched.
 
     Flag/DeviceUsage: status inactive/completed with an end date.
     AllergyIntolerance: clinicalStatus inactive.
@@ -266,6 +287,9 @@ def ended(rtype: str, current: dict, when: str | None = None) -> dict:
     """
     out = {k: v for k, v in current.items() if k not in ("id", "meta", "text")}
     when = when or _now()
+    stamp = ended_by_extension(by, when)
+    out["extension"] = [x for x in out.get("extension") or []
+                        if not (isinstance(x, dict) and x.get("url") == ENDED_BY_URL)] + [stamp]
     if rtype == "AllergyIntolerance":
         out["clinicalStatus"] = {"coding": [{"system": ALLERGY_CLINICAL, "code": "inactive"}]}
     elif rtype == "Flag":

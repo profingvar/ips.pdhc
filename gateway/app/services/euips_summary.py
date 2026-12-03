@@ -184,6 +184,9 @@ def entry(row) -> dict:
         # Operator 2026-12-02: who set a diagnosis (R5 participant, author
         # first). None when the resource does not say.
         "set_by": _set_by(rj, row.resource_type),
+        # Operator 2026-12-02: who ENDED it (the `ended-by` extension on the
+        # version that ended it), {"name", "reference", "at"}; None otherwise.
+        "ended_by": _ended_by(rj),
         "onset": rj.get("onsetDateTime") or (rj.get("onsetPeriod") or {}).get("start"),
         "abatement": rj.get("abatementDateTime") or (rj.get("abatementPeriod") or {}).get("start"),
     }
@@ -241,6 +244,11 @@ def _set_by(rj: dict, rtype: str) -> dict | None:
             return None
         return who
     return None
+
+
+def _ended_by(rj: dict) -> dict | None:
+    from app.services.cdr_condition_derivation import ended_by
+    return ended_by(rj)
 
 
 def _endorsement(rj: dict) -> dict | None:

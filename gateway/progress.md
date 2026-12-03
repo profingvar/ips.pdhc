@@ -514,3 +514,23 @@ write valid codes. pytest: 1311 passed.
 APPLIED in production 2026-11-16: pg_dump first (~/backups/predeploy/ips.pdhc/ips_db_pre870apply_*.dump), `--apply --expect 50` -> 50 new versions (4621 rows, 390 superseded). Re-dry 0, sections hash unchanged (694aca6c3c2d), 0 codeless UCUM quantities, all 12 distinct codes valid per termbank $lookup. Smoke 10/10.
 
 ## #984/#985 (2026-11-16): operator decision — the CDR is the record for diagnoses (and observations); icd11 codes into the CDR; the ips EPS is a summary derived from the CDR (`derive-conditions-from-cdr`); the dashboard chips read the EPS. EPS Conditions were backfilled into their home CDR (`import-eps-conditions`); those with no home CDR stay, marked not CDR-backed.
+
+## 2026-12-02 — who ended an entry, on the card (operator: "Visa även vem som avslutade en post på kortet"), local, NOT deployed
+- `cdr_alert_write.ended(rtype, cur, when, *, by)`: the version that ends one of
+  the six summary types carries the complex extension `urn:pdhc:fhir:extension:ended-by`
+  (`who` valueReference Practitioner/<guid> + name, `when` valueDateTime). The
+  original author is left alone. `by` is required: an end with no identity is a
+  ValueError, so nothing is written (the edit page flashes "Inget sparades").
+- `euips_summary.entry()` exposes `ended_by` {name, reference, at}, read by
+  `cdr_condition_derivation.ended_by()`. The Condition derivation (`new_eps_condition`
+  and `refreshed`) copies the CDR row's ended-by extension, and removes it when the
+  CDR no longer has one (a reopened diagnosis). `set_by` needed no change: it already
+  picks the participant author first, and icd11 now sends one.
+- Card: an ended entry shows "· avslutad av <namn>" (or "felregistrerad av"), and an
+  inactive diagnosis chip shows "avslutad av <namn>". The name only: the date and the
+  guid are in the pop-out (an "Avslutad" row under Tillkomst). Edit page: "Avslutad av X, datum".
+- pytest: 1678 passed, 1 skipped (baseline 1663 + 15 new). Revert controls: ended()
+  reverted 11 fail; derivation carry disabled 2 fail; card view+template reverted 2 fail;
+  edit template reverted 1 fails.
+- New sha256: _patientkort.html 4a09f93f9479…, patientkort.css 88672f9b9094…,
+  patientkort_view.py 655d443f5551… (dashboard/record pin copies; re-copy).

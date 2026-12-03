@@ -75,6 +75,40 @@ def set_by(resource: dict) -> dict | None:
     return best
 
 
+#: Operator 2026-12-02: who ENDED an entry (a diagnosis resolved, inactive or
+#: entered-in-error; a summary entry avslutad/felregistrerad). icd11.pdhc and
+#: eps's own edit page stamp it; the original setter stays the author.
+ENDED_BY_URL = "urn:pdhc:fhir:extension:ended-by"
+
+
+def ended_by(resource: dict) -> dict | None:
+    """{"name", "reference", "at"} from the `ended-by` extension, or None
+    (older versions do not carry it)."""
+    for x in resource.get("extension") or []:
+        if not isinstance(x, dict) or x.get("url") != ENDED_BY_URL:
+            continue
+        sub = {e.get("url"): e for e in x.get("extension") or [] if isinstance(e, dict)}
+        who = (sub.get("who") or {}).get("valueReference") or {}
+        if not (who.get("display") or who.get("reference")):
+            return None
+        return {"name": who.get("display"), "reference": who.get("reference"),
+                "at": (sub.get("when") or {}).get("valueDateTime")}
+    return None
+
+
+def _carry_ended_by(out: dict, raw: dict) -> None:
+    """Give `out` exactly the CDR row's `ended-by` extension (none if it has
+    none); every other extension on `out` is left alone."""
+    keep = [x for x in out.get("extension") or []
+            if not (isinstance(x, dict) and x.get("url") == ENDED_BY_URL)]
+    mine = [copy.deepcopy(x) for x in raw.get("extension") or []
+            if isinstance(x, dict) and x.get("url") == ENDED_BY_URL][:1]
+    if keep or mine:
+        out["extension"] = keep + mine
+    else:
+        out.pop("extension", None)
+
+
 def eps_id_for(cdr_guid: str) -> str:
     return str(uuid.uuid5(_NS, f"cdr/Condition/{cdr_guid}"))
 
@@ -115,6 +149,7 @@ def new_eps_condition(cdr_row: dict) -> dict:
     parts = participants(raw)
     if parts:
         out["participant"] = parts
+    _carry_ended_by(out, raw)
     return link(out, cdr_row["guid"], cdr_row["cdr"])
 
 
@@ -178,4 +213,5 @@ def refreshed(current: dict, cdr_row: dict) -> dict:
         out["participant"] = parts
     else:
         out.pop("participant", None)
+    _carry_ended_by(out, raw)
     return link(out, cdr_row["guid"], cdr_row["cdr"])

@@ -46,3 +46,14 @@
 - /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/__init__.py
 - /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/tests/test_personnummer_synthetic_990.py
 - /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/tests/test_mock_generator_789_790.py
+
+## 2026-12-02 — who ended an entry (operator: "Visa även vem som avslutade en post på kortet")
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/services/cdr_alert_write.py
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/admin.py
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/services/cdr_condition_derivation.py
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/services/euips_summary.py
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/services/patientkort_view.py
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/templates/_patientkort.html
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/static/css/patientkort.css
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/templates/summary_edit.html
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/tests/test_ended_by_card.py (NEW, 15 tests)

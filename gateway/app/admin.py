@@ -1285,7 +1285,8 @@ def summary_edit_alert(guid):
             if (cur.get("subject") or cur.get("patient") or {}).get("reference") not in (
                     f"Patient/{pg}",):
                 abort(400)
-            body = w.ended(rtype, cur)
+            # Operator 2026-12-02: the version that ends it names WHO ended it.
+            body = w.ended(rtype, cur, by=w.author_of(user))
         counts = w.write(rtype, body, patient_guid=pg, operator_guid=user.get("user_guid") or "",
                          role=role, patient_unit=unit, cdr_guid=cdr_guid, etag=etag)
     except HTTPException:

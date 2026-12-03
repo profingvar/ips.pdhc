@@ -472,10 +472,32 @@ def _resource_prov(ids: _Ids, title: str, e: dict, records: dict) -> dict:
         text = "Diagnosen ställd" if rtype == "Condition" else "Registrerad"
         origin = [{"text": text, "who": sb.get("name") or sb.get("reference"),
                    "at": stamp(sb.get("at"))}] + origin
+    eb = e.get("ended_by")
+    if eb and (eb.get("name") or eb.get("reference")):
+        # Operator 2026-12-02: who ENDED it -- name, guid and date in the pop-out.
+        name, ref = eb.get("name"), eb.get("reference")
+        origin = origin + [{"text": _ended_verb(e).capitalize(),
+                            "who": f"{name} ({ref})" if name and ref else (name or ref),
+                            "at": stamp(eb.get("at"))}]
     return _p(ids, title, stored, origin, version_history(versions, audits))
 
 
 # ── views ───────────────────────────────────────────────────────────────
+
+
+def _ended_verb(e: dict) -> str:
+    return ("felregistrerad" if (e.get("status") or "").lower() == "entered-in-error"
+            else "avslutad")
+
+
+def ended_text(e: dict) -> str | None:
+    """The visible "avslutad av <namn>" / "felregistrerad av <namn>"
+    (operator 2026-12-02: "Visa även vem som avslutade en post på kortet").
+    Only a name: the guid and the date stay in the pop-out. None when the
+    entry carries no `ended_by` (older versions) or no name."""
+    eb = e.get("ended_by") or {}
+    name = str(eb.get("name") or "").strip()
+    return f"{_ended_verb(e)} av {name}" if name else None
 
 
 def author_name(e: dict) -> str | None:
@@ -492,6 +514,7 @@ def _entry_view(ids: _Ids, e: dict, section_title: str, records: dict) -> dict:
                         status_text(e.get("status"))) if x]
     display = e.get("display") or e.get("code") or "Namnlös post"
     return {"display": display, "meta": " · ".join(meta), "by": author_name(e),
+            "ended": ended_text(e),
             "prov": _resource_prov(ids, f"{section_title}: {display}", e, records)}
 
 
@@ -510,6 +533,8 @@ def _diagnosis_view(ids: _Ids, e: dict, records: dict) -> dict:
         "cdr_name": cdr_name,
         "date": d.isoformat() if d else None,
         "by": author_name(e),
+        # Shown only on an inactive chip: a reactivated diagnosis drops it.
+        "ended": ended_text(e) if status not in (None, "active", "recurrence", "relapse") else None,
         "prov": _resource_prov(ids, "Diagnos: " + (e.get("display") or e.get("code") or "namnlös"),
                                e, records),
     }
