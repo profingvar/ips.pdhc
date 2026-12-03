@@ -67,3 +67,5 @@
 - 2026-12-03 app/models/identity_correction_request.py, migrations/add_identity_correction_requests.sql, app/api/patient_identity_corrections_routes.py, app/services/auth_service.py, app/services/patient_extract.py, app/admin.py, app/__init__.py, app/models/__init__.py, templates (patient_detail, base, dashboard, identity_corrections), tests/test_identity_corrections.py, tests/test_patient_extract_1059.py — patient asks for identity correction, SU handles
 
 - 2026-12-03 gateway/app/admin.py (_open_corrections), app/api/patient_routes.py, app/templates/_patientkort.html, tests/test_patientkort_api.py — open correction requests on the card, SU only
+
+- 2026-12-03 gateway/app/api/patient_identity_corrections_routes.py (reader_is_su, GET /api/v1/identity-corrections/open), app/__init__.py, app/api/patient_routes.py, tests/test_patientkort_api.py — SU list of patients with open correction requests

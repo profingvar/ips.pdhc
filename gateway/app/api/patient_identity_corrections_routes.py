@@ -24,7 +24,7 @@ from app.models.identity_correction_request import (
 )
 from app.models.patient_index import PatientIndex
 from app.services.audit_service import ACTOR_PATIENT, log_event
-from app.services.auth_service import require_linked_patient
+from app.services.auth_service import require_auth_or_care_bearer, require_linked_patient
 
 bp = Blueprint("patient_identity_corrections_api", __name__,
                url_prefix="/api/v1/patient/identity-corrections")
@@ -125,3 +125,45 @@ def list_own_corrections():
             .filter_by(patient_guid=patient.guid)
             .order_by(IdentityCorrectionRequest.created_at.desc()).limit(50).all())
     return jsonify({"items": [r.patient_view() for r in rows]}), 200
+
+
+
+# ── SU: which patients have OPEN requests (operator 2026-12-03) ────────────
+#
+# For dashboard.pdhc's patient list: one call per list, so an SU sees the mark
+# on every row whatever unit the patient belongs to (the unit rosters cover
+# only the caller's own units). SU only; anyone else is 403 and logged.
+
+def reader_is_su() -> bool:
+    """SU per eps's user row OR the SSO blob. A care bearer whose email
+    matches an eps users row is judged by that row's is_superuser, which can
+    lag sso; the blob is what sso says now."""
+    from app.services import patient_export as px
+    blob = getattr(g, "access_blob", None) or {}
+    return px.is_admin() or blob.get("is_su_admin") is True
+
+
+open_bp = Blueprint("identity_corrections_open_api", __name__,
+                    url_prefix="/api/v1/identity-corrections")
+
+
+def _open_counts():
+    from sqlalchemy import func
+    rows = (db.session.query(IdentityCorrectionRequest.patient_guid,
+                             func.count(IdentityCorrectionRequest.guid))
+            .filter(IdentityCorrectionRequest.status == "open")
+            .group_by(IdentityCorrectionRequest.patient_guid).all())
+    return {str(pg): n for pg, n in rows}
+
+
+@open_bp.route("/open", methods=["GET"])
+@require_auth_or_care_bearer
+def open_counts():
+    if not reader_is_su():
+        log_event("identity_corrections.open_list_refused", detail={"reason": "not_su_admin"})
+        db.session.commit()
+        return jsonify({"error": "su_only"}), 403
+    counts = _open_counts()
+    log_event("identity_corrections.open_listed", detail={"patients": len(counts)})
+    db.session.commit()
+    return jsonify({"patients": counts})

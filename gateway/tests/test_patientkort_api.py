@@ -277,3 +277,29 @@ def test_the_card_shows_them_and_Hantera_only_with_the_edit_link(app):
     assert "Begärd rättelse (2): Namn, Personnummer" in bare and "pk-corrections-handle" not in bare
     assert 'id="pk-corrections-handle" href="https://eps.test/x">Hantera</a>' in su
     assert 'id="pk-corrections"' not in none
+
+
+# ── the SU list of patients with open requests (dashboard's patient list) ──
+
+OPEN = "/api/v1/identity-corrections/open"
+
+
+def test_an_SU_gets_the_open_counts_a_professional_is_refused(auth_on, db, world):
+    _ask(db, world["p"]); _ask(db, world["p"], fields=("personnummer",))
+    r = auth_on.get(OPEN, headers=_reader(db, su=True))
+    assert r.status_code == 200 and r.get_json() == {"patients": {str(world["p"].guid): 2}}
+    assert auth_on.get(OPEN, headers=_reader(db, world["a"])).status_code == 403
+    assert auth_on.get(OPEN).status_code == 401
+
+
+def test_an_sso_SU_bearer_counts_even_with_a_non_su_eps_row(auth_on, db, world):
+    """The blob is what sso says now; an eps users row can lag it."""
+    from app.models.user import User
+    _ask(db, world["p"])
+    blob = dict(_bearer_blob([world["a"].organisation_guid]), is_su_admin=True)
+    db.session.add(User(username=blob["email"], email=blob["email"], display_name="x",
+                        is_superuser=False, is_active=True))
+    db.session.commit()
+    assert _as_bearer(auth_on, blob, OPEN).get_json() == {"patients": {str(world["p"].guid): 1}}
+    blob["is_su_admin"] = False                                      # control
+    assert _as_bearer(auth_on, blob, OPEN).status_code == 403

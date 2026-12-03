@@ -1307,6 +1307,7 @@ def patientkort(guid):
     booleans, None, lists and dicts only (a test round-trips it).
     """
     from app.admin import _patientkort
+    from app.api.patient_identity_corrections_routes import reader_is_su
     from app.api.blocks_routes import _scope_visible_to_caller
     from app.services import patient_export as px
     from app.services.audit_service import log_event
@@ -1317,7 +1318,7 @@ def patientkort(guid):
 
     pk = _patientkort(patient, block_detail_visible=(
         None if px.is_admin() else _scope_visible_to_caller),
-        corrections_visible=px.is_admin())       # SU only (operator 2026-12-03)
+        corrections_visible=reader_is_su())      # SU only (operator 2026-12-03)
 
     log_event("patientkort_read", patient_guid=patient.guid,
               detail={"entries": sum(s["count"] for s in pk["sections"]
