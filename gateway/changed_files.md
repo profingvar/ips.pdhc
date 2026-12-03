@@ -57,3 +57,5 @@
 - /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/static/css/patientkort.css
 - /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/templates/summary_edit.html
 - /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/tests/test_ended_by_card.py (NEW, 15 tests)
+
+- 2026-12-03 gateway/app/admin.py, gateway/app/templates/patient_detail.html, gateway/tests/test_edit_name_su.py — SU-only name edit

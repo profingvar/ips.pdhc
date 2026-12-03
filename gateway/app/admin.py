@@ -1,5 +1,6 @@
 """Admin UI blueprint — lightweight operator dashboard."""
 
+import copy
 import json
 import uuid
 import logging
@@ -28,7 +29,7 @@ from app.models.push_job import PushJob
 from app.models.audit_log import AuditLog
 from app.models.clinic import Clinic
 from app.services.ips_generator import generate_ips_bundle
-from app.services.fhir_service import create_resource
+from app.services.fhir_service import create_resource, read_resource, update_resource
 from app.services.audit_service import log_event
 from app.services import admin_access_policy
 
@@ -353,7 +354,7 @@ def create_patient():
 
 #: Audit events that WRITE a patient or its resources — the only ones the
 #: patient card's provenance reads. Reads (summary, export) are not origin.
-_PK_WRITE_EVENTS = ("fhir_create", "fhir_update", "clinic_patient_create",
+_PK_WRITE_EVENTS = ("fhir_create", "fhir_update", "clinic_patient_create", "patient.name_changed",
                     "patient_self_registered", "patient_registered_at_unit",
                     "patient.assigned", "patient.assignment_ended")
 
@@ -519,12 +520,80 @@ def patient_detail(guid):
         open_assignments=open_assignments,
         all_clinics=all_clinics,
         patient=patient,
+        may_edit_name=bool((g.admin_user or {}).get("is_su_admin")),
+        csrf=_summary_csrf(),
         resources=resources,
         cards=cards,
         snapshots=snapshots,
         snapshot_count=len(snapshots),
         destinations=destinations,
     )
+
+
+# ── Ändra namn — SU only (operator 2026-12-03) ──────────────
+#
+# The patient card's identity half (name) had no edit at all. Only an SU
+# admin may change it: a name is identity, not care data, and a wrong edit
+# makes the patient findable under the wrong name on every list. The change
+# is a NEW version of the Patient resource (update_resource is append-only,
+# #934), which re-syncs patient_index and the state facts, so every list and
+# the card follow at once. The audit row names who did it; the card's
+# history shows that the name changed (which fields, never from what to what).
+
+NAME_MAX = 100
+
+
+@bp.route("/patients/<uuid:guid>/name", methods=["POST"])
+def edit_patient_name(guid):
+    patient = db.session.get(PatientIndex, guid)
+    if not patient:
+        abort(404)
+    user = g.admin_user or {}
+    if not user.get("is_su_admin"):
+        log_event("patient.name_change_refused", patient_guid=guid,
+                  detail={"reason": "not_su_admin"})
+        db.session.commit()
+        abort(403)
+    if not _summary_csrf_ok():
+        abort(400)
+    given = " ".join((request.form.get("given") or "").split())
+    family = " ".join((request.form.get("family") or "").split())
+    back = redirect(url_for("admin.patient_detail", guid=guid))
+    if not given or not family or len(given) > NAME_MAX or len(family) > NAME_MAX:
+        flash(f"Både förnamn och efternamn krävs (högst {NAME_MAX} tecken). Inget sparades.", "error")
+        return back
+    cur = read_resource("Patient", patient.resource_id)
+    if cur is None:
+        flash("Patientposten saknas i eps. Inget sparades.", "error")
+        return back
+    rj = copy.deepcopy(cur.resource_json or {})
+    names = list(rj.get("name") or [])
+    old = names[0] if names else {}
+    if " ".join(old.get("given") or []) == given and (old.get("family") or "") == family:
+        flash("Namnet är oförändrat. Inget sparades.", "info")
+        return back
+    new = {k: v for k, v in old.items() if k != "text"}
+    new.update({"use": old.get("use") or "official", "family": family, "given": given.split(" ")})
+    rj["name"] = [new] + names[1:]
+    fields = [f for f, a, b in (("given", " ".join(old.get("given") or []), given),
+                                ("family", old.get("family") or "", family)) if a != b]
+    version = update_resource("Patient", patient.resource_id, rj)
+    row = log_event("patient.name_changed", patient_guid=guid, resource_type="Patient",
+                    resource_guid=version.guid,
+                    detail={"fields": fields, "version": version.version_id})
+    row.actor_type = "user"
+    row.actor_guid = _uuid_or_none(user.get("user_guid"))
+    row.actor_label = user.get("display_name") or user.get("email") or "SU-admin"
+    db.session.commit()
+    flash("Namnet är ändrat. Ändringen är loggad och syns på alla listor och kortet.", "success")
+    return back
+
+
+def _uuid_or_none(v):
+    try:
+        return uuid.UUID(str(v))
+    except (TypeError, ValueError):
+        return None
 
 
 # ── Archive / unarchive (#811) ───────────────────────────────

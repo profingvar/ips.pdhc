@@ -33,6 +33,8 @@
   <div class="card">
     <h2>Registerdata</h2>
     <div class="detail-grid">
+      <span class="detail-label">Namn</span>
+      <span class="detail-value">{{ patient.given_name or '' }} {{ patient.family_name or '' }}</span>
       <span class="detail-label">GUID</span>
       <span class="detail-value"><code>{{ patient.guid }}</code></span>
       <span class="detail-label">Identifier</span>
@@ -52,6 +54,20 @@
       <span class="detail-label">Created</span>
       <span class="detail-value">{{ patient.created_at.strftime('%Y-%m-%d %H:%M') if patient.created_at else '—' }}</span>
     </div>
+    {% if may_edit_name %}
+    <details class="pd-name-edit" id="pd-name-edit">
+      <summary>Ändra namn (SU)</summary>
+      <form method="post" action="{{ url_for('admin.edit_patient_name', guid=patient.guid) }}" class="pd-form-grid pd-form-grid--3">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <div class="form-group"><label for="pd-given">Förnamn</label>
+          <input id="pd-given" name="given" class="form-control" required maxlength="100" value="{{ patient.given_name or '' }}"></div>
+        <div class="form-group"><label for="pd-family">Efternamn</label>
+          <input id="pd-family" name="family" class="form-control" required maxlength="100" value="{{ patient.family_name or '' }}"></div>
+        <button class="btn btn-primary" type="submit">Spara namn</button>
+      </form>
+      <p class="text-muted" style="font-size:.9em">Sparas som en ny version av patientposten och loggas med ditt namn.</p>
+    </details>
+    {% endif %}
   </div>
 
   <div class="card">
