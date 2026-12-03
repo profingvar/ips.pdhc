@@ -216,7 +216,7 @@ def _card_dx(auth_on, h, pg):
     return {d["display"]: d for d in card["diagnoses"]}
 
 
-def test_entered_in_error_leaves_the_card_and_ended_shows_as_ended(auth_on, db, world, cdr):
+def test_entered_in_error_stays_marked_and_ended_shows_as_ended(auth_on, db, world, cdr):
     p = world["p"]
     c = _icd11_condition(p.guid)
     cdr["store"][str(p.guid)] = [c]
@@ -230,10 +230,11 @@ def test_entered_in_error_leaves_the_card_and_ended_shows_as_ended(auth_on, db, 
     auth_on.post(_sync_url(p.guid), headers=h)
     d = _card_dx(auth_on, h, p.guid)["Diabetes mellitus typ 2"]
     assert d["active"] is False and d["status_text"] == "läkt"
-    # entered in error: gone from the card, history kept
+    # entered in error: STAYS on the card, marked (operator 2026-12-03), history kept
     err = dict(c, verificationStatus={"coding": [{"code": "entered-in-error"}]})
     cdr["store"][str(p.guid)] = [err]
     auth_on.post(_sync_url(p.guid), headers=h)
-    assert "Diabetes mellitus typ 2" not in _card_dx(auth_on, h, p.guid)
+    d = _card_dx(auth_on, h, p.guid)["Diabetes mellitus typ 2"]
+    assert d["error"] is True and d["active"] is False
     assert db.session.query(FhirResource).filter_by(
         resource_type="Condition", resource_id=der.eps_id_for(c["id"])).count() == 3

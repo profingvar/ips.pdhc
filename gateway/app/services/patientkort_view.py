@@ -508,13 +508,21 @@ def author_name(e: dict) -> str | None:
     return name or None
 
 
+def _is_error(e: dict) -> bool:
+    return (e.get("status") or "").lower() == "entered-in-error"
+
+
 def _entry_view(ids: _Ids, e: dict, section_title: str, records: dict) -> dict:
     d = to_date(e.get("date"))
-    meta = [x for x in (_value_text(e), d.isoformat() if d else None,
-                        status_text(e.get("status"))) if x]
+    error = _is_error(e)
+    ended = ended_text(e)
+    # A felregistrerad entry says so once: "felregistrerad av <namn>" when the
+    # name is known, else the status word.
+    status = None if (error and ended) else status_text(e.get("status"))
+    meta = [x for x in (_value_text(e), d.isoformat() if d else None, status) if x]
     display = e.get("display") or e.get("code") or "Namnlös post"
     return {"display": display, "meta": " · ".join(meta), "by": author_name(e),
-            "ended": ended_text(e),
+            "ended": ended, "error": error,
             "prov": _resource_prov(ids, f"{section_title}: {display}", e, records)}
 
 
@@ -533,6 +541,7 @@ def _diagnosis_view(ids: _Ids, e: dict, records: dict) -> dict:
         "cdr_name": cdr_name,
         "date": d.isoformat() if d else None,
         "by": author_name(e),
+        "error": _is_error(e),
         # Shown only on an inactive chip: a reactivated diagnosis drops it.
         "ended": ended_text(e) if status not in (None, "active", "recurrence", "relapse") else None,
         "prov": _resource_prov(ids, "Diagnos: " + (e.get("display") or e.get("code") or "namnlös"),
@@ -544,18 +553,21 @@ def _section_view(ids: _Ids, key: str, title: str, s: dict | None,
                   records: dict) -> dict:
     s = s or {}
     status = s.get("status")
-    # An entry marked entered-in-error never applied: it leaves the card, as a
-    # diagnosis does (operator 2026-12-02, "Felregistrerad" on eps's edit page).
-    entries = ([_entry_view(ids, e, title, records) for e in (s.get("entries") or [])
-                if (e.get("status") or "").lower() != "entered-in-error"]
+    # Operator 2026-12-02 (second decision): an entry marked entered-in-error
+    # STAYS on the card, marked "felregistrerad" (struck through), last, and
+    # is not counted — it never applied, but the reader must see that it
+    # was recorded and withdrawn.
+    entries = ([_entry_view(ids, e, title, records) for e in (s.get("entries") or [])]
                if status == PRESENT else [])
+    entries.sort(key=lambda v: 1 if v["error"] else 0)
     absent_text = None
     if status == EXPLICITLY_ABSENT:
         absent_text = ((s.get("absent") or {}).get("narrative_text")
                        or "Uttryckligen inga uppgifter")
     state = ("present" if entries else
              "absent" if status == EXPLICITLY_ABSENT else "missing")
-    return {"key": key, "title": title, "count": len(entries), "state": state,
+    return {"key": key, "title": title,
+            "count": sum(1 for v in entries if not v["error"]), "state": state,
             "priority": key in PRIORITY, "entries": entries,
             "absent_text": absent_text}
 
@@ -767,13 +779,11 @@ def build(patient: dict, *, units: Iterable[dict] = (),
             continue
         for e in s.get("entries") or []:
             if (e.get("resource_type") or "Condition") == "Condition":
-                # Operator 2026-12-02: a diagnosis marked entered-in-error
-                # never applied; it leaves the card (its history stays in the
-                # CDR and eps). A refuted one stays, shown as "avfärdad".
-                if (e.get("status") or "").lower() == "entered-in-error":
-                    continue
+                # Operator 2026-12-02 (second decision): a diagnosis marked
+                # entered-in-error STAYS, marked and struck through, last.
+                # A refuted one stays too, shown as "avfärdad".
                 diagnoses.append(_diagnosis_view(ids, e, records))
-    diagnoses.sort(key=lambda d: 0 if d["active"] else 1)
+    diagnoses.sort(key=lambda d: 2 if d["error"] else 0 if d["active"] else 1)
 
     note = None
     unbacked = sum(1 for d in diagnoses if not d["cdr_backed"])

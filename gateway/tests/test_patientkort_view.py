@@ -425,12 +425,21 @@ class TestAuthorVisible:
         by = {e["display"]: e["by"] for s in v["sections"] for e in s["entries"]}
         assert by == {"Waran": "Dr Doris", "Alvedon": None}   # a bare guid never on the line
 
-    def test_entered_in_error_leaves_the_section(self):
-        bad = _entry(rtype="Immunization", display="Fel vaccin", status="entered-in-error")
+    def test_entered_in_error_STAYS_marked_last_and_uncounted(self, app):
+        """Operator 2026-12-03: felregistrerade ska stå kvar på kortet med markering."""
+        from flask import render_template
+        eb = {"name": "Dr Erik", "reference": "Practitioner/x", "at": "2026-12-03"}
+        bad = _entry(rtype="Immunization", display="Fel vaccin", status="entered-in-error",
+                     ended_by=eb)
         ok = _entry(rtype="Immunization", display="Stelkramp", status="completed")
         v = pk.build(_patient(), sections=_sections(immunisations=[bad, ok]), today=TODAY)
         sec = next(s for s in v["sections"] if s["key"] == "immunisations")
-        assert [e["display"] for e in sec["entries"]] == ["Stelkramp"]
+        assert [e["display"] for e in sec["entries"]] == ["Stelkramp", "Fel vaccin"]
+        assert sec["count"] == 1
+        assert sec["entries"][1]["ended"] == "felregistrerad av Dr Erik"
+        with app.test_request_context():
+            html = render_template("_patientkort.html", pk=v)
+        assert 'pk-entry is-error' in html and "felregistrerad av Dr Erik" in html
 
     def test_the_template_shows_the_name_visibly(self, app):
         from flask import render_template
