@@ -71,3 +71,5 @@
 - 2026-12-03 gateway/app/api/patient_identity_corrections_routes.py (reader_is_su, GET /api/v1/identity-corrections/open), app/__init__.py, app/api/patient_routes.py, tests/test_patientkort_api.py — SU list of patients with open correction requests
 
 - 2026-12-03 gateway/app/api/patient_identity_corrections_routes.py (patient routes REMOVED), app/__init__.py, tests/test_identity_corrections.py — eps takes no correction requests from patients (operator)
+
+- 2026-12-03 REMOVED (operator: "Ta bort de tomma SU-delarna också"): correction-request SU parts — revert of 4d2638c 871fed7 6329ec0 9b79d83 ab63bc3: app/__init__.py, app/admin.py, app/api/patient_identity_corrections_routes.py (deleted), app/api/patient_routes.py, app/models/__init__.py, app/models/identity_correction_request.py (deleted), app/services/auth_service.py, app/services/patient_extract.py, templates (_patientkort, base, dashboard, patient_detail, identity_corrections deleted), migrations/add_identity_correction_requests.sql (deleted; the prod table is left, 0 rows), tests

@@ -161,3 +161,12 @@ def test_from_the_dashboard_and_back(client, db, app):
     assert r.status_code == 302 and r.headers["Location"] == back
     r = _post(client, p, family="", **{"return": back})          # refused: stays in eps
     assert "/admin/patients/" in r.headers["Location"] and r.headers["Location"].endswith("#pd-identity-edit")
+
+
+def test_correction_requests_are_gone_for_an_su_too(client, db):
+    """Operator 2026-12-03: "Ta bort de tomma SU-delarna också". No SU list,
+    no handling route, no open-count API, no nav item; the identity edit stays."""
+    _login(client, su=True)
+    assert client.get("/admin/identity-corrections").status_code == 404
+    assert client.get("/api/v1/identity-corrections/open").status_code == 404
+    assert "nav-identity-corrections" not in client.get("/admin/").get_data(as_text=True)

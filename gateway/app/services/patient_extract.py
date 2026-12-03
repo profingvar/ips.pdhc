@@ -55,7 +55,6 @@ transport error can quote a URL.
 from __future__ import annotations
 
 import copy
-import re
 import uuid
 from datetime import datetime, timezone
 from typing import Iterable
@@ -100,7 +99,6 @@ TABLE_COVERAGE: dict[str, tuple[str, ...]] = {
     "ips_cards": ("eps_documents",),
     "ips_snapshots": ("eps_documents",),
     "push_jobs": ("eps_deliveries",),
-    "identity_correction_requests": ("identity_corrections",),  # 2026-12-03
 }
 
 #: table -> why it is NOT in the extract. Every reason must hold up to
@@ -598,53 +596,6 @@ def _proxy(pi: PatientIndex) -> dict:
         "Återkallas på sin egen rad: en version per behörighet.")
 
 
-#: A personnummer-shaped run of digits (10 or 12, separator optional). Free
-#: text outside the identity section must carry none: record.pdhc rejects the
-#: whole eps part if it finds one (its contract.py), and a Luhn check is not
-#: ours to rely on here, so every such shape is removed.
-_PNR_TEXT = re.compile(r"(?<!\d)(?:(?:19|20)\d{6}|\d{6})[-+]?\d{4}(?!\d)")
-REMOVED_PNR_TEXT = "[personnummer borttaget ur utdraget]"
-
-
-def redact_personnummer_text(text):
-    return _PNR_TEXT.sub(REMOVED_PNR_TEXT, text) if isinstance(text, str) else text
-
-
-_CORRECTION_FIELDS_SV = {"name": "namn", "personnummer": "personnummer",
-                         "birth_date": "födelsedatum", "gender": "kön"}
-_CORRECTION_STATUS_SV = {"open": "väntar", "done": "klar", "rejected": "avslagen"}
-
-
-def _identity_corrections(pi: PatientIndex) -> dict:
-    from app.models.identity_correction_request import IdentityCorrectionRequest as ICR
-    rows = (db.session.query(ICR).filter_by(patient_guid=pi.guid)
-            .order_by(ICR.created_at).all())
-    items = []
-    for r in rows:
-        ev = [{"event": "requested", "at": _iso(r.created_at), "by": "patient"}]
-        if r.handled_at:
-            # the handler by name, never by guid: the same rule as the
-            # patient's own list in the patient app
-            ev.append({"event": r.status, "at": _iso(r.handled_at),
-                       "by": "su_admin", "name": r.handled_by_name})
-        fields = list(r.fields or [])
-        summary = (f"Begäran om rättelse av {', '.join(_CORRECTION_FIELDS_SV.get(f, f) for f in fields)}"
-                   f" {_d(r.created_at)}; {_CORRECTION_STATUS_SV.get(r.status, r.status)}"
-                   + (f" {_d(r.handled_at)}" if r.handled_at else ""))
-        row = {"fields": fields, "message": redact_personnummer_text(r.message),
-               "status": r.status, "created_at": _iso(r.created_at),
-               "handled_at": _iso(r.handled_at), "handled_note": redact_personnummer_text(r.handled_note)}
-        items.append(_item("IdentityCorrectionRequest", r.guid, [_version(
-            1, event_time=r.created_at, recorded_at=r.created_at, author=None,
-            status=r.status, summary_sv=summary, fhir=None, row=row)], events=ev))
-    return _section(
-        "identity_corrections", "Begärda rättelser av personuppgifter", items,
-        "Patientens egna begäranden om rättelse av namn, personnummer, "
-        "födelsedatum eller kön, och utfallet. En begäran ändrar ingenting; "
-        "en rättelse görs av SU-administratör och syns som en ny version under "
-        "Identitet. Personnummer i fritexten är borttagna ur utdraget.")
-
-
 def _snapshot_summary(s: IpsSnapshot, card: IpsCard) -> str:
     return (f"EPS-dokument ({s.mode}) skapat {_d(s.created_at)}, sammanställningsdatum "
             f"{_d(s.composition_date)}, {s.resource_count if s.resource_count is not None else '?'} "
@@ -726,7 +677,6 @@ def build(pi: PatientIndex) -> dict:
 
     sections = [
         _identity(pi, own),
-        _identity_corrections(pi),
         _care_units(pi),
         _contacts(own),
         _section("related_persons", "Närstående (RelatedPerson)",

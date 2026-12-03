@@ -23,14 +23,6 @@
   </div>
 </div>
 
-{% if su_open_corrections is not none %}
-<div class="card mb-2" id="dash-identity-corrections">
-  <h2>Begärda rättelser</h2>
-  <p>{% if su_open_corrections %}<strong>{{ su_open_corrections }}</strong> öppna begäranden från patienter om rättelse av personuppgifter.{% else %}Inga öppna begäranden om rättelse.{% endif %}
-    <a href="{{ url_for('admin.identity_corrections') }}">Visa listan</a></p>
-</div>
-{% endif %}
-
 <h2 class="section-heading mt-6">Resource Counts</h2>
 <div class="dash-grid">
   <div class="dash-card">

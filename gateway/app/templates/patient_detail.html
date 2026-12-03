@@ -56,35 +56,6 @@
       <span class="detail-value">{{ patient.created_at.strftime('%Y-%m-%d %H:%M') if patient.created_at else '—' }}</span>
     </div>
     {% if may_edit_identity %}
-    {% if corrections %}
-    <div class="pd-corrections" id="pd-corrections">
-      <h3 style="margin:.6rem 0 .3rem">Begärda rättelser</h3>
-      <p class="text-muted" style="font-size:.9em;margin:0 0 .4rem">Patienten har bett om rättelse i patientappen. Rätta i formuläret nedan om det stämmer, markera sedan Klar, eller Avslå. Anteckningen visas för patienten.</p>
-      <table class="table">
-        <thead><tr><th>Datum</th><th>Gäller</th><th>Patientens text</th><th>Status</th><th></th></tr></thead>
-        <tbody>
-        {% for c in corrections %}
-          <tr>
-            <td>{{ c.created_at.strftime('%Y-%m-%d %H:%M') if c.created_at else '—' }}</td>
-            <td>{% for f in c.fields or [] %}{{ correction_labels.get(f, f) }}{% if not loop.last %}, {% endif %}{% endfor %}</td>
-            <td style="white-space:pre-wrap">{{ c.message or '' }}</td>
-            <td>{{ correction_status_labels.get(c.status, c.status) }}{% if c.status != 'open' %}<br><span class="text-muted" style="font-size:.9em">{{ c.handled_at.strftime('%Y-%m-%d') if c.handled_at else '' }} {{ c.handled_by_name or '' }}{% if c.handled_note %}: {{ c.handled_note }}{% endif %}</span>{% endif %}</td>
-            <td>
-              {% if c.status == 'open' %}
-              <form method="post" action="{{ url_for('admin.handle_identity_correction', req_guid=c.guid) }}" style="display:flex;gap:.3rem;flex-wrap:wrap;margin:0">
-                <input type="hidden" name="csrf" value="{{ csrf }}">
-                <input name="note" class="form-control" maxlength="500" placeholder="Anteckning till patienten (valfri)" style="max-width:16rem">
-                <button class="btn btn-primary" type="submit" name="action" value="done">Klar</button>
-                <button class="btn btn-secondary" type="submit" name="action" value="rejected">Avslå</button>
-              </form>
-              {% endif %}
-            </td>
-          </tr>
-        {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    {% endif %}
     <details class="pd-name-edit" id="pd-identity-edit">
       <summary>Ändra personuppgifter (SU)</summary>
       <form method="post" action="{{ url_for('admin.edit_patient_identity', guid=patient.guid) }}" class="pd-form-grid pd-form-grid--3">

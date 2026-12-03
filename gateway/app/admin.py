@@ -371,7 +371,7 @@ def _pk_version(r):
             "created_at": r.created_at, "resource_json": r.resource_json}
 
 
-def _patientkort(patient, *, block_detail_visible=None, corrections_visible=False):
+def _patientkort(patient, *, block_detail_visible=None):
     """eps's half of the patient card: models -> the plain input that
     `patientkort_view.build` documents. A port to dashboard/record writes its
     own version of THIS function and copies the rest unchanged.
@@ -457,7 +457,7 @@ def _patientkort(patient, *, block_detail_visible=None, corrections_visible=Fals
         logger.exception("patientkort: euips summary failed for a patient")
         sections = None
 
-    pk = patientkort_view.build(
+    return patientkort_view.build(
         {"guid": str(guid), "fhir_id": patient.resource_id,
          "family_name": patient.family_name, "given_name": patient.given_name,
          "birth_date": patient.birth_date, "gender": patient.gender,
@@ -479,24 +479,6 @@ def _patientkort(patient, *, block_detail_visible=None, corrections_visible=Fals
                                  for a, c in all_assign],
                  "assignment_audits": [a for a in audits if a["event_type"] in
                                        ("patient.assigned", "patient.assignment_ended")]})
-    # Operator 2026-12-03: the patient's OPEN correction requests are shown on
-    # the card to an SU only — the caller decides (`corrections_visible`), so a
-    # non-SU reader's card never carries them at all, not merely hides them.
-    pk["corrections"] = _open_corrections(guid) if corrections_visible else None
-    return pk
-
-
-def _open_corrections(guid):
-    from app.models.identity_correction_request import (
-        CORRECTION_FIELDS, IdentityCorrectionRequest)
-    rows = (db.session.query(IdentityCorrectionRequest)
-            .filter(IdentityCorrectionRequest.patient_guid == guid,
-                    IdentityCorrectionRequest.status == "open").all())
-    if not rows:
-        return None
-    asked = {f for r in rows for f in (r.fields or [])}
-    return {"open": len(rows),
-            "fields": [CORRECTION_FIELD_LABELS[f] for f in CORRECTION_FIELDS if f in asked]}
 
 
 @bp.route("/patients/<uuid:guid>")
@@ -534,15 +516,12 @@ def patient_detail(guid):
 
     return render_template(
         "patient_detail.html",
-        pk=_patientkort(patient, corrections_visible=bool((g.admin_user or {}).get("is_su_admin"))),
+        pk=_patientkort(patient),
         open_assignments=open_assignments,
         all_clinics=all_clinics,
         patient=patient,
         may_edit_identity=bool((g.admin_user or {}).get("is_su_admin")),
         edit_identity_url=("#pd-identity-edit" if (g.admin_user or {}).get("is_su_admin") else None),
-        corrections=(_corrections_for(guid) if (g.admin_user or {}).get("is_su_admin") else []),
-        correction_labels=CORRECTION_FIELD_LABELS,
-        correction_status_labels=CORRECTION_STATUS_LABELS,
         ret=safe_return_url(request.args.get("return")),
         genders=GENDERS,
         csrf=_summary_csrf(),
@@ -697,119 +676,6 @@ def _uuid_or_none(v):
         return uuid.UUID(str(v))
     except (TypeError, ValueError):
         return None
-
-
-# ── Begärda rättelser — SU only (operator 2026-12-03) ──────
-#
-# A logged-in patient asks in patientapp for her name, personnummer, birth
-# date or sex to be corrected (api/patient_identity_corrections_routes.py).
-# Nothing is changed by the request: the SU reads it here, corrects through
-# the identity edit above if it is right, and marks it "Klar" or "Avslå",
-# optionally with a note the patient sees. Handling is audited with the SU's
-# identity, like the edit; the patient's free text never goes into audit.
-
-CORRECTION_FIELD_LABELS = {"name": "Namn", "personnummer": "Personnummer",
-                           "birth_date": "Födelsedatum", "gender": "Kön"}
-CORRECTION_STATUS_LABELS = {"open": "Öppen", "done": "Klar", "rejected": "Avslagen"}
-#: Handled requests shown on the patient page, newest first.
-RECENT_HANDLED = 5
-
-
-def _is_su():
-    return bool((getattr(g, "admin_user", None) or {}).get("is_su_admin"))
-
-
-def _corrections_for(patient_guid):
-    from app.models.identity_correction_request import IdentityCorrectionRequest as ICR
-    rows = (db.session.query(ICR).filter_by(patient_guid=patient_guid)
-            .order_by(ICR.created_at.desc()).all())
-    return ([r for r in rows if r.status == "open"]
-            + [r for r in rows if r.status != "open"][:RECENT_HANDLED])
-
-
-def open_correction_count():
-    from app.models.identity_correction_request import IdentityCorrectionRequest as ICR
-    return db.session.query(ICR).filter_by(status="open").count()
-
-
-@bp.app_context_processor
-def _correction_nav():
-    """The nav's "Rättelser (n)" for an SU on an admin page; nothing otherwise.
-    Never raises into a page render."""
-    try:
-        if (request.blueprint == "admin" and _is_su()):
-            return {"su_open_corrections": open_correction_count()}
-    except Exception:  # noqa: BLE001
-        db.session.rollback()
-    return {"su_open_corrections": None}
-
-
-def _refuse_correction(event, patient_guid=None, detail=None):
-    log_event(event, patient_guid=patient_guid,
-              resource_type="IdentityCorrectionRequest",
-              detail={"reason": "not_su_admin", **(detail or {})})
-    db.session.commit()
-    abort(403)
-
-
-@bp.route("/identity-corrections")
-def identity_corrections():
-    """All OPEN requests, oldest first (first come, first handled)."""
-    if not _is_su():
-        _refuse_correction("patient.identity_correction_list_refused")
-    from app.models.identity_correction_request import IdentityCorrectionRequest as ICR
-    rows = (db.session.query(ICR, PatientIndex)
-            .outerjoin(PatientIndex, PatientIndex.guid == ICR.patient_guid)
-            .filter(ICR.status == "open").order_by(ICR.created_at).all())
-    return render_template("identity_corrections.html", rows=rows,
-                           labels=CORRECTION_FIELD_LABELS)
-
-
-@bp.route("/identity-corrections/<uuid:req_guid>/handle", methods=["POST"])
-def handle_identity_correction(req_guid):
-    from app.models.identity_correction_request import (
-        IdentityCorrectionRequest as ICR, NOTE_MAX, STATUS_DONE, STATUS_REJECTED)
-    row = db.session.get(ICR, req_guid)
-    if row is None:
-        abort(404)
-    user = g.admin_user or {}
-    if not user.get("is_su_admin"):
-        _refuse_correction("patient.identity_correction_handle_refused",
-                           patient_guid=row.patient_guid,
-                           detail={"request_guid": str(row.guid)})
-    if not _summary_csrf_ok():
-        abort(400)
-    back = redirect(url_for("admin.patient_detail", guid=row.patient_guid)
-                    + "#pd-corrections")
-    action = request.form.get("action")
-    status = {"done": STATUS_DONE, "rejected": STATUS_REJECTED}.get(action)
-    if status is None:
-        flash("Välj Klar eller Avslå. Inget sparades.", "error")
-        return back
-    note = (request.form.get("note") or "").strip()
-    if len(note) > NOTE_MAX:
-        flash(f"Anteckningen får vara högst {NOTE_MAX} tecken. Inget sparades.", "error")
-        return back
-    if row.status != "open":
-        flash("Begäran är redan behandlad. Inget sparades.", "info")
-        return back
-    row.status = status
-    row.handled_at = datetime.now(timezone.utc)
-    row.handled_by_guid = _uuid_or_none(user.get("user_guid"))
-    row.handled_by_name = (user.get("display_name") or user.get("email") or "SU-admin")[:255]
-    row.handled_note = note or None
-    entry = log_event("patient.identity_correction_handled",
-                      patient_guid=row.patient_guid,
-                      resource_type="IdentityCorrectionRequest", resource_guid=row.guid,
-                      detail={"status": status, "fields": list(row.fields or []),
-                              "note": bool(note)})
-    entry.actor_type = "user"
-    entry.actor_guid = row.handled_by_guid
-    entry.actor_label = row.handled_by_name
-    db.session.commit()
-    flash("Begäran är markerad som klar." if status == STATUS_DONE
-          else "Begäran är avslagen.", "success")
-    return back
 
 
 # ── Archive / unarchive (#811) ───────────────────────────────

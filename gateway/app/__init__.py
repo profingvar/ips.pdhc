@@ -80,8 +80,6 @@ def create_app(config_name: str | None = None) -> Flask:
     app.register_blueprint(patient_blocks_bp)
     app.register_blueprint(patient_consents_bp)
     app.register_blueprint(patient_proxy_bp)
-    from app.api.patient_identity_corrections_routes import open_bp as _corr_open_bp
-    app.register_blueprint(_corr_open_bp)
     app.register_blueprint(implant_bp)
     app.register_blueprint(copy_bp)
     app.register_blueprint(patient_portal_bp)
