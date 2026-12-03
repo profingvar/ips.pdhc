@@ -306,6 +306,78 @@ def require_patient_html(f):
     return decorated
 
 
+def linked_patient_guid(blob: dict) -> str | None:
+    """The EPS patient guid a patient blob is LINKED to, or None.
+
+    sso emits two patient guids and they are different identifiers:
+
+      - top-level ``patient_guid`` is sso's own ``patients.guid``, a uuid4
+        minted by sso at enrolment (``Patient.guid`` default);
+      - ``patient_link.ips_patient_guid`` is the eps ``patient_index.guid``
+        that care verified against eps when it linked the account (#1040).
+
+    patientapp reads the second and nothing else (its ``patient_guid_of``).
+    A route that must find the patient's row in THIS database has to read
+    the same one; reading the first finds no patient for a patientapp
+    account.
+    """
+    link = blob.get("patient_link") if isinstance(blob, dict) else None
+    guid = link.get("ips_patient_guid") if isinstance(link, dict) else None
+    if not isinstance(guid, str) or not guid.strip():
+        return None
+    try:
+        return str(UUID(guid.strip()))
+    except ValueError:
+        return None
+
+
+def require_linked_patient(f):
+    """Patient surface for a patient app account (operator 2026-12-03).
+
+    Same checks as :func:`require_patient` (bearer, sso validation,
+    must-change-password, ``user_type == 'patient'``), then the two that
+    patientapp's own gate applies: the token's second factor is verified,
+    and the account is LINKED. ``g.patient_guid`` is the linked eps guid
+    (:func:`linked_patient_guid`), never anything from the request.
+
+    Dev mode (``AUTH_DISABLED``): ``X-Dev-Patient-Guid``, as require_patient.
+    """
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if current_app.config.get("AUTH_DISABLED"):
+            dev_guid = request.headers.get("X-Dev-Patient-Guid")
+            if not dev_guid:
+                return _auth_error("X-Dev-Patient-Guid required in AUTH_DISABLED dev mode")
+            g.access_blob = {"user_type": "patient", "session_id": None,
+                             "patient_link": {"ips_patient_guid": dev_guid}}
+            g.patient_guid = dev_guid
+            g.current_user = None
+            return f(*args, **kwargs)
+
+        auth_header = request.headers.get("Authorization", "")
+        if not auth_header.startswith("Bearer "):
+            return _auth_error("Patient endpoints require a Bearer token")
+        blob = resolve_sso_user(auth_header[7:])
+        if not blob:
+            return _auth_error("Invalid or expired token")
+        mcp = _must_change_password_response(blob)
+        if mcp is not None:
+            return mcp
+        if blob.get("user_type") != "patient":
+            return _auth_error("This endpoint is reserved for patient callers", 403)
+        sf = blob.get("second_factor")
+        if not (isinstance(sf, dict) and sf.get("verified") is True):
+            return _auth_error("A verified second factor is required", 403)
+        patient_guid = linked_patient_guid(blob)
+        if not patient_guid:
+            return _auth_error("The patient account is not linked to eps", 403)
+        g.access_blob = blob
+        g.patient_guid = patient_guid
+        g.current_user = None
+        return f(*args, **kwargs)
+    return decorated
+
+
 def _auth_error(message: str, code: int = 401):
     """Return a FHIR-style OperationOutcome for auth failures."""
     return jsonify({

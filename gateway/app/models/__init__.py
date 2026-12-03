@@ -20,6 +20,9 @@ from app.models.patient_proxy_grant import (
     PatientProxyGrant, PROXY_SCOPES,
 )
 from app.models.host_usage import HostUsage  # #1017
+from app.models.identity_correction_request import (  # operator 2026-12-03
+    IdentityCorrectionRequest,
+)
 
 __all__ = [
     "db",
@@ -44,4 +47,5 @@ __all__ = [
     "PatientProxyGrant",
     "PROXY_SCOPES",
     "HostUsage",
+    "IdentityCorrectionRequest",
 ]

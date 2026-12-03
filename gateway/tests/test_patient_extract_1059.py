@@ -26,6 +26,7 @@ from app.models.patient_block import PatientBlock
 from app.models.patient_consent import PatientConsent
 from app.models.patient_index import PatientClinicAssignment, PatientIndex
 from app.models.patient_proxy_grant import PatientProxyGrant
+from app.models.identity_correction_request import IdentityCorrectionRequest
 from app.models.push_destination import PushDestination
 from app.models.push_job import PushJob
 from app.models.base import db as _db
@@ -143,6 +144,16 @@ def full(db, world):
                                    session_id="sid-1059-must-not-leak"))
     db.session.add(PatientProxyGrant(patient_guid=pid, proxy_user_guid=uuid.uuid4(),
                                      proxy_label="min dotter Anna"))
+    # 2026-12-03: the patient's own correction requests; the message is free
+    # text and here carries a personnummer, which must not leave `identity`.
+    db.session.add(IdentityCorrectionRequest(
+        patient_guid=pid, fields=["personnummer"], status="open", created_at=T0,
+        message=f"Mitt rätta nummer är {PNR}, inte det ni har."))
+    db.session.add(IdentityCorrectionRequest(
+        patient_guid=pid, fields=["name", "gender"], status="rejected",
+        created_at=T0, handled_at=T0 + timedelta(days=1),
+        handled_by_guid=uuid.uuid4(), handled_by_name="Su Admin",
+        handled_note="Stämmer redan.", message="Jag heter Anna Maria."))
     ic = IpsCard(patient_guid=pid, title="Resa")
     db.session.add(ic)
     db.session.flush()
@@ -184,7 +195,7 @@ def test_affiliated_nurse_gets_the_extract(api, db, full):
     assert body["schema"] == "pdhc.patient-extract/1" and body["service"] == "eps.pdhc"
     assert body["patient_guid"] == full["pa"] and body["complete"] is True
     assert [s["key"] for s in body["sections"]] == [
-        "identity", "care_units", "contacts", "related_persons", "proxy_grants", "blocks",
+        "identity", "identity_corrections", "care_units", "contacts", "related_persons", "proxy_grants", "blocks",
         "consents", "emergency_access", "patient_card", "conditions", "summary",
         "eps_documents", "eps_deliveries"]
 
@@ -265,6 +276,8 @@ def test_counts_match_the_database(body, db, full):
         "consents": db.session.query(PatientConsent).filter_by(patient_guid=pid).count(),
         "emergency_access": db.session.query(EmergencyAccess).filter_by(patient_guid=pid).count(),
         "proxy_grants": db.session.query(PatientProxyGrant).filter_by(patient_guid=pid).count(),
+        "identity_corrections": db.session.query(IdentityCorrectionRequest)
+        .filter_by(patient_guid=pid).count(),
         "eps_documents": db.session.query(IpsCard).filter_by(patient_guid=pid).count(),
         "eps_deliveries": db.session.query(PushJob).join(IpsSnapshot).join(IpsCard)
         .filter(IpsCard.patient_guid == pid).count(),
@@ -337,6 +350,25 @@ def test_blocks_consents_proxies_carry_their_lifecycle(body):
     (e,) = _sec(body, "emergency_access")["items"]
     assert "medvetslös" in e["versions"][0]["summary_sv"]
     assert e["versions"][0]["recorded_at"] and e["versions"][0]["event_time"]
+
+
+def test_identity_corrections_are_exported_without_the_number_in_free_text(body):
+    sec = _sec(body, "identity_corrections")
+    assert [i["current_status"] for i in sec["items"]] == ["open", "rejected"]
+    first, second = (i["versions"][0]["row"] for i in sec["items"])
+    assert first["message"] == f"Mitt rätta nummer är {ex.REMOVED_PNR_TEXT}, inte det ni har."
+    assert second["fields"] == ["name", "gender"] and second["handled_note"] == "Stämmer redan."
+    assert "avslagen" in sec["items"][1]["versions"][0]["summary_sv"]
+    assert sec["items"][1]["events"][-1] == {"event": "rejected", "at": second["handled_at"],
+                                            "by": "su_admin", "name": "Su Admin"}
+    assert "handled_by_guid" not in json.dumps(sec)
+
+
+def test_free_text_redaction_covers_both_number_shapes():
+    for raw in ("19121212-1212", "191212121212", "121212-1212", "1212121212", "121212+1212"):
+        assert ex.redact_personnummer_text(f"a {raw} b") == f"a {ex.REMOVED_PNR_TEXT} b", raw
+    for keep in ("070-0000000", "2026-12-03", "12345", None):   # controls
+        assert ex.redact_personnummer_text(keep) == keep
 
 
 def test_conditions_carry_cdr_backing_and_both_versions(body):

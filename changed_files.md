@@ -2084,3 +2084,16 @@ deployed.
 - /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/__init__.py — CLI docstring
 - /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/tests/test_summary_edit.py, tests/test_cdr_alert_sync.py, tests/test_patientkort_view.py
 - /Users/martiningvar/T7_sidewinder/ips.pdhc/progress.md, /Users/martiningvar/T7_sidewinder/ips.pdhc/changed_files.md
+
+## 2026-12-03 Patienten ber om rättelse av personuppgifter (operator "Bygg alternativ 1") — LOCAL, not deployed
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/models/identity_correction_request.py (NEW) — table identity_correction_requests
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/models/__init__.py — registers it
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/migrations/add_identity_correction_requests.sql (NEW) — additive, IF NOT EXISTS
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/services/auth_service.py — linked_patient_guid(), require_linked_patient (patient_link.ips_patient_guid, verified second factor)
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/api/patient_identity_corrections_routes.py (NEW) — POST/GET /api/v1/patient/identity-corrections
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/__init__.py — registers the blueprint
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/admin.py — "Begärda rättelser" on patient_detail, /admin/identity-corrections (SU), /admin/identity-corrections/<guid>/handle, nav count context processor
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/templates/patient_detail.html, base.html, dashboard.html, identity_corrections.html (NEW)
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/services/patient_extract.py — new section identity_corrections; personnummer-shaped text removed from free text
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/tests/test_identity_corrections.py (NEW), /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/tests/test_patient_extract_1059.py
+- /Users/martiningvar/T7_sidewinder/ips.pdhc/progress.md, /Users/martiningvar/T7_sidewinder/ips.pdhc/changed_files.md, /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/changed_files.md
