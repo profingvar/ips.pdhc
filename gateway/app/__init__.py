@@ -60,9 +60,6 @@ def create_app(config_name: str | None = None) -> Flask:
     from app.api.patient_blocks_routes import bp as patient_blocks_bp
     from app.api.patient_consents_routes import bp as patient_consents_bp
     from app.api.patient_proxy_routes import bp as patient_proxy_bp
-    from app.api.patient_identity_corrections_routes import (  # 2026-12-03
-        bp as patient_identity_corrections_bp,
-    )
     from app.api.implant_routes import bp as implant_bp
     from app.api.copy_routes import bp as copy_bp
     from app.patient_portal import bp as patient_portal_bp
@@ -83,7 +80,6 @@ def create_app(config_name: str | None = None) -> Flask:
     app.register_blueprint(patient_blocks_bp)
     app.register_blueprint(patient_consents_bp)
     app.register_blueprint(patient_proxy_bp)
-    app.register_blueprint(patient_identity_corrections_bp)
     from app.api.patient_identity_corrections_routes import open_bp as _corr_open_bp
     app.register_blueprint(_corr_open_bp)
     app.register_blueprint(implant_bp)

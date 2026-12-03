@@ -69,3 +69,5 @@
 - 2026-12-03 gateway/app/admin.py (_open_corrections), app/api/patient_routes.py, app/templates/_patientkort.html, tests/test_patientkort_api.py — open correction requests on the card, SU only
 
 - 2026-12-03 gateway/app/api/patient_identity_corrections_routes.py (reader_is_su, GET /api/v1/identity-corrections/open), app/__init__.py, app/api/patient_routes.py, tests/test_patientkort_api.py — SU list of patients with open correction requests
+
+- 2026-12-03 gateway/app/api/patient_identity_corrections_routes.py (patient routes REMOVED), app/__init__.py, tests/test_identity_corrections.py — eps takes no correction requests from patients (operator)
