@@ -76,9 +76,21 @@ class TestSsoPairByHost:
                                          "SSO_CLIENT_SECRET_EPS": ""})
         assert h["X-SSO-Client-Id"] == "old-id"
 
-    def test_ips_host_keeps_the_old_pair_even_when_eps_is_set(self, client):
+    # #1028 (phase 4): the EPS pair is used on EVERY host, so sso's old _IPS
+    # registration can be removed. Before, ips.pdhc.se kept the old pair.
+    def test_ips_host_uses_the_eps_pair_too(self, client):
         h = self._callback(client, IPS, {**OLD_PAIR, **EPS_PAIR})
+        assert h["X-SSO-Client-Id"] == "eps-id"
+
+    def test_ips_host_falls_back_only_when_eps_pair_unset(self, client):
+        h = self._callback(client, IPS, {**OLD_PAIR, **NO_EPS})
         assert h["X-SSO-Client-Id"] == "old-id"
+
+    def test_no_request_context_uses_the_eps_pair(self, app):
+        from app.services.service_identity import sso_client_pair
+        with patch.dict(app.config, {**OLD_PAIR, **EPS_PAIR}):
+            with app.app_context():
+                assert sso_client_pair() == ("eps-id", "eps-secret")
 
     def test_forwarded_host_selects_the_pair(self, client):
         """nginx -> container: the Host arrives as X-Forwarded-Host
@@ -104,8 +116,9 @@ class TestSsoPairByHost:
         loc = resp.headers["Location"]
         assert f"next={base}/callback&" in loc
 
-    def test_bearer_validation_uses_the_host_pair(self, app):
+    def test_bearer_validation_uses_the_eps_pair_on_every_host(self, app):
         seen = []
+        # loopback callers (Host 127.0.0.1 / host.docker.internal) too
         with patch.dict(app.config, {"OAUTH_BASE_URL": "http://sso",
                                      **OLD_PAIR, **EPS_PAIR}), \
                 patch.object(auth_service.httpx, "get",
@@ -115,7 +128,9 @@ class TestSsoPairByHost:
                 auth_service.resolve_sso_user("t")
             with app.test_request_context("/api/v1/x", base_url=IPS):
                 auth_service.resolve_sso_user("t")
-        assert [h["X-SSO-Client-Id"] for h in seen] == ["eps-id", "old-id"]
+            with app.test_request_context("/api/v1/x", base_url="http://host.docker.internal:9040"):
+                auth_service.resolve_sso_user("t")
+        assert [h["X-SSO-Client-Id"] for h in seen] == ["eps-id", "eps-id", "eps-id"]
 
     def test_external_read_gate_uses_the_host_pair(self, client):
         seen = []

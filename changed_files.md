@@ -2099,3 +2099,5 @@ deployed.
 - /Users/martiningvar/T7_sidewinder/ips.pdhc/progress.md, /Users/martiningvar/T7_sidewinder/ips.pdhc/changed_files.md, /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/changed_files.md
 
 - 2026-12-04 #1028 (phase 4 of #1015): env_names reads EPS_<NAME> only - the IPS_<NAME> fallback is removed (the container carried no IPS_* variable); tests flipped; .env.example
+
+- 2026-12-04 #1028: app/services/service_identity.py - the EPS SSO pair is used on every host and outside a request (was: only eps.pdhc.se), so sso can drop the _IPS pair; tests/test_eps_rename_1017.py
