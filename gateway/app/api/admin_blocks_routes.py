@@ -72,7 +72,7 @@ def _allowed_roles() -> set:
     (``is_superuser=True``) always pass regardless of this set."""
     raw = (
         current_app.config.get("IPS_INDISPENSABLE_LIFT_ROLES")
-        or env_value("INDISPENSABLE_LIFT_ROLES")  # #1017: EPS_ then IPS_
+        or env_value("INDISPENSABLE_LIFT_ROLES")  # #1017/#1028: EPS_ only
         or "physician,admin"
     )
     return {r.strip() for r in raw.split(",") if r.strip()}

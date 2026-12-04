@@ -189,17 +189,19 @@ def _fresh_config():
 
 
 class TestEnvNames:
-    def test_helper_order(self, clean_env):
-        from app.services.env_names import env_value
+    # Phase 4 (#1028, 2026-12-04): the IPS_* fallback is REMOVED. These tests
+    # proved the old name still worked; they now prove it is never read.
+    def test_helper_reads_eps_only(self, clean_env):
+        from app.services.env_names import env_source, env_value
         assert env_value("WEBHOOK_SECRET", "d") == "d"
         clean_env.setenv("IPS_WEBHOOK_SECRET", "old")
-        assert env_value("WEBHOOK_SECRET") == "old"
+        assert env_value("WEBHOOK_SECRET") is None      # the old name is never read
+        assert env_source("WEBHOOK_SECRET") is None
         clean_env.setenv("EPS_WEBHOOK_SECRET", "new")
         assert env_value("WEBHOOK_SECRET") == "new"
+        assert env_source("WEBHOOK_SECRET") == "EPS_WEBHOOK_SECRET"
         clean_env.setenv("EPS_WEBHOOK_SECRET", "")
-        assert env_value("WEBHOOK_SECRET") == "old"  # empty EPS never masks IPS
-        clean_env.setenv("IPS_WEBHOOK_SECRET", "")
-        assert env_value("WEBHOOK_SECRET") is None
+        assert env_value("WEBHOOK_SECRET", "d") == "d"   # empty is unset; no fallback
 
     def test_config_reads_eps_first(self, clean_env):
         try:
@@ -210,7 +212,7 @@ class TestEnvNames:
             C = _fresh_config()
             assert C.IPS_WEBHOOK_SECRET == "new"
             assert C.IPS_WEBHOOK_TARGETS == ["http://a", "http://b"]
-            assert C.IPS_WEBHOOK_TIMEOUT == 9.0
+            assert C.IPS_WEBHOOK_TIMEOUT == 5.0   # IPS_WEBHOOK_TIMEOUT is not read
         finally:
             clean_env.undo()
             _fresh_config()
@@ -252,8 +254,7 @@ class TestEnvNames:
                 assert admin_blocks_routes._allowed_roles() == {"surgeon"}
                 assert care_access_routes._allowed_roles() == {"medic"}
                 clean_env.delenv("EPS_INDISPENSABLE_LIFT_ROLES")
-                assert admin_block_lift._allowed_lift_roles() == {"nurse"}
-                clean_env.delenv("IPS_INDISPENSABLE_LIFT_ROLES")
+                # IPS_INDISPENSABLE_LIFT_ROLES="nurse" is still set: not read
                 assert admin_block_lift._allowed_lift_roles() == {"physician", "admin"}
 
 

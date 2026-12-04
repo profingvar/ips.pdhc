@@ -56,7 +56,7 @@ class Config:
     #   the same signed payload.
     #
     # #1017: each of this service's own IPS_<NAME> variables is read as
-    # EPS_<NAME> first, IPS_<NAME> as fallback (app/services/env_names.py).
+    # EPS_<NAME> only; the IPS_<NAME> fallback was removed by #1028 (env_names.py).
     # The config KEYS keep their IPS_ names; only the env names gain an alias.
     IPS_WEBHOOK_SECRET = env_value("WEBHOOK_SECRET", "")
     IPS_WEBHOOK_TARGETS = [

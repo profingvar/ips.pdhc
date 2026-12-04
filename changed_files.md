@@ -2097,3 +2097,5 @@ deployed.
 - /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/app/services/patient_extract.py — new section identity_corrections; personnummer-shaped text removed from free text
 - /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/tests/test_identity_corrections.py (NEW), /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/tests/test_patient_extract_1059.py
 - /Users/martiningvar/T7_sidewinder/ips.pdhc/progress.md, /Users/martiningvar/T7_sidewinder/ips.pdhc/changed_files.md, /Users/martiningvar/T7_sidewinder/ips.pdhc/gateway/changed_files.md
+
+- 2026-12-04 #1028 (phase 4 of #1015): env_names reads EPS_<NAME> only - the IPS_<NAME> fallback is removed (the container carried no IPS_* variable); tests flipped; .env.example

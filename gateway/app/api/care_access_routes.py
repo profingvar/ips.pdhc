@@ -47,9 +47,9 @@ def _allowed_roles() -> set:
     override with IPS_EMERGENCY_ACCESS_ROLES to split them later."""
     raw = (
         current_app.config.get("IPS_EMERGENCY_ACCESS_ROLES")
-        or env_value("EMERGENCY_ACCESS_ROLES")  # #1017: EPS_ then IPS_
+        or env_value("EMERGENCY_ACCESS_ROLES")  # #1017/#1028: EPS_ only
         or current_app.config.get("IPS_INDISPENSABLE_LIFT_ROLES")
-        or env_value("INDISPENSABLE_LIFT_ROLES")  # #1017: EPS_ then IPS_
+        or env_value("INDISPENSABLE_LIFT_ROLES")  # #1017/#1028: EPS_ only
         or "physician,admin"
     )
     return {r.strip() for r in raw.split(",") if r.strip()}
