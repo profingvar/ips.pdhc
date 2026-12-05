@@ -173,11 +173,17 @@ def main(as_json: bool = False) -> int:
             # validating tokens through a path never intended for a service,
             # and the only symptom is 401s that look like the caller's fault
             # (memory: PDHC SSO client creds audit).
-            cid, sec = cfg.get("SSO_CLIENT_ID"), cfg.get("SSO_CLIENT_SECRET")
-            if cid and sec:
-                return True, "client id + secret present"
-            return False, ("MISSING — resolve_sso_user would fall back to the "
-                           "USER endpoint /api/auth/me")
+            # #1028: read the pair exactly as the app does (sso_client_pair),
+            # not by name. The old SSO_CLIENT_ID/SECRET (_IPS) pair is retired;
+            # eps speaks to sso as SSO_CLIENT_ID_EPS/SECRET_EPS.
+            from app.services.service_identity import sso_client_pair
+            cid, sec = sso_client_pair()
+            if not (cid and sec):
+                return False, ("MISSING — resolve_sso_user would fall back to "
+                               "the USER endpoint /api/auth/me")
+            eps = cid == (cfg.get("SSO_CLIENT_ID_EPS") or None)
+            return eps, ("the _EPS pair is configured and used" if eps else
+                         "using the retired SSO_CLIENT_ID/SECRET pair, not _EPS")
 
         @check("sso: /api/health answers 200")
         def _():
@@ -188,6 +194,7 @@ def main(as_json: bool = False) -> int:
 
         @check("sso: /api/auth/me/service EXISTS (401 for a junk token, not 404)")
         def _():
+            from app.services.service_identity import sso_client_pair as _pair
             # The probe that matters. `resolve_sso_user` returns None for a
             # rejected token AND for an unreachable sso, so a 404 here would
             # make ips refuse every caller with no error anywhere.
@@ -195,8 +202,8 @@ def main(as_json: bool = False) -> int:
                 return False, "OAUTH_BASE_URL not set"
             code, _body = _get(f"{sso}/api/auth/me/service", headers={
                 "Authorization": "Bearer smoke-not-a-real-token",
-                "X-SSO-Client-Id": cfg.get("SSO_CLIENT_ID") or "",
-                "X-SSO-Client-Secret": cfg.get("SSO_CLIENT_SECRET") or "",
+                "X-SSO-Client-Id": _pair()[0],
+                "X-SSO-Client-Secret": _pair()[1],
                 "Accept": "application/json"})
             if code == 404:
                 return False, ("404 — the path MOVED. ips would refuse every "
