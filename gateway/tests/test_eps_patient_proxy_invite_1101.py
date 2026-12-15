@@ -216,3 +216,89 @@ class TestAudit:
         assert str(red.actor_guid) == str(seed["proxy"])
         assert red.actor_type == "proxy"
         assert str(red.patient_guid) == str(seed["patient"].guid)
+
+
+# --- cease-of-use cascade (#1101): patient app access ends ------------------
+
+class TestSystemRevoke:
+    def test_cascade_revokes_active_grant_and_pending_invite(
+            self, client, db, seed):
+        # one active grant (redeemed) + one still-pending invite
+        token = _mint(client, seed).get_json()["token"]
+        client.post(f"{BASE}/redeem", json={"token": token},
+                    headers=_as_proxy(seed))
+        _mint(client, seed, proxy_label="still pending")  # unredeemed invite
+
+        r = client.post(f"{BASE}/system-revoke",
+                        json={"patient_guid": str(seed["patient"].guid),
+                              "reason": "account_suspended"})
+        assert r.status_code == 200
+        body = r.get_json()
+        assert body["grants_revoked"] == 1
+        assert body["invites_revoked"] == 1
+
+        g = db.session.query(PatientProxyGrant).first()
+        assert g.revoked_at is not None and g.revoked_by_role == "system"
+        assert g.is_active() is False
+        pending = [i for i in db.session.query(PatientProxyInvite).all()
+                   if i.status() == "revoked"]
+        assert len(pending) == 1
+
+    def test_cascade_is_idempotent(self, client, db, seed):
+        _mint(client, seed)
+        first = client.post(f"{BASE}/system-revoke",
+                            json={"patient_guid": str(seed["patient"].guid)})
+        assert first.get_json()["invites_revoked"] == 1
+        again = client.post(f"{BASE}/system-revoke",
+                            json={"patient_guid": str(seed["patient"].guid)})
+        assert again.get_json() == {**again.get_json(),
+                                    "grants_revoked": 0, "invites_revoked": 0}
+
+    def test_cascade_does_not_touch_a_redeemed_invite_or_other_patients(
+            self, client, db, seed):
+        token = _mint(client, seed).get_json()["token"]
+        client.post(f"{BASE}/redeem", json={"token": token},
+                    headers=_as_proxy(seed))
+        # another patient's pending invite must be untouched
+        other_inv = client.post(f"{BASE}/invites", json={},
+                                headers=_as_patient(seed, patient=seed["other"]))
+        assert other_inv.status_code == 201
+
+        client.post(f"{BASE}/system-revoke",
+                    json={"patient_guid": str(seed["patient"].guid)})
+
+        # the redeemed invite stays 'redeemed' (terminal), not 'revoked'
+        red = [i for i in db.session.query(PatientProxyInvite).all()
+               if str(i.patient_guid) == str(seed["patient"].guid)]
+        assert red and red[0].status() == "redeemed"
+        # the OTHER patient's invite is still pending
+        oth = [i for i in db.session.query(PatientProxyInvite).all()
+               if str(i.patient_guid) == str(seed["other"].guid)]
+        assert oth and oth[0].status() == "pending"
+
+
+# --- live belt (#1101): an archived patient is not readable by a proxy -----
+
+class TestArchivedBelt:
+    def _grant(self, patient_guid, proxy_guid):
+        return PatientProxyGrant(
+            patient_guid=patient_guid, proxy_user_guid=proxy_guid,
+            scope=SCOPE_READ_AS_PATIENT,
+            valid_from=utcnow() - timedelta(days=1))
+
+    def test_archived_patient_refused_despite_active_grant(self, db, seed):
+        from app.services import care_access_policy as cap
+        g = self._grant(seed["patient"].guid, seed["proxy"])
+        allowed, basis, reason = cap.evaluate_proxy_access(
+            patient_guid=seed["patient"].guid, proxy_user_guid=seed["proxy"],
+            grants=[g], method="GET", patient_archived=True)
+        assert allowed is False
+        assert reason == cap.REASON_PROXY_PATIENT_INACTIVE
+
+    def test_same_grant_allows_when_not_archived(self, db, seed):
+        from app.services import care_access_policy as cap
+        g = self._grant(seed["patient"].guid, seed["proxy"])
+        allowed, basis, reason = cap.evaluate_proxy_access(
+            patient_guid=seed["patient"].guid, proxy_user_guid=seed["proxy"],
+            grants=[g], method="GET", patient_archived=False)
+        assert allowed is True

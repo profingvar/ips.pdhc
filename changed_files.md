@@ -2111,3 +2111,9 @@ deployed.
 - gateway/app/services/patient_extract.py — new proxy_invites section (#1059 coverage); token/hash never exported.
 - gateway/tests/test_eps_patient_proxy_invite_1101.py (new) — 16 tests.
 - gateway/tests/test_patient_extract_1059.py — section list + coverage updated for proxy_invites.
+
+## 2026-12-15 — EPS C3b cease cascade (#1101): system-revoke + live belt
+- gateway/app/api/patient_proxy_routes.py — POST /system-revoke (service, @require_scope patients:proxy-admin): revoke a patient's grants + pending invites when app access ends; idempotent, audited (actor_type=system).
+- gateway/app/services/care_access_policy.py — evaluate_proxy_access gains patient_archived; REASON_PROXY_PATIENT_INACTIVE (archived patient not readable by a proxy).
+- gateway/app/services/auth_service.py — SCOPE_PATIENTS_PROXY_ADMIN; _admit_proxy passes patient_archived (archived/missing patient refused).
+- gateway/tests/test_eps_patient_proxy_invite_1101.py — +cascade/idempotent/scoping + archived-belt tests.

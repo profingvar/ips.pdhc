@@ -41,7 +41,10 @@ from app.models.patient_proxy_grant import (
 from app.models.patient_proxy_invite import (
     PatientProxyInvite, STATUS_REDEEMED, STATUS_REVOKED,
 )
-from app.services.auth_service import require_patient, require_proxy_self
+from app.services.auth_service import (
+    require_patient, require_proxy_self, require_auth, require_scope,
+    SCOPE_PATIENTS_PROXY_ADMIN,
+)
 from app.services.care_access_policy import proxy_mutation_allowed
 
 bp = Blueprint(
@@ -540,3 +543,69 @@ def redeem_invite():
                  detail_extra={"via": "invite_redeem"})
     db.session.commit()
     return jsonify(grant.to_dict()), 201
+
+
+# ---------------------------------------------------------------------------
+# EPS C3b (#1101) — the "patient app ceased" cascade.
+#
+# Service-only, called by sso when a patient's app access ends (account
+# suspended/closed, patient-link removed, or long inactivity). Revokes ALL that
+# patient's active grants AND pending invites, so a relative's delegation is
+# withdrawn the moment the patient stops being present. The grant resolving live
+# every request (is_active) is what makes the withdrawal immediate; this writes
+# the revoke that the live resolution then enforces.
+# ---------------------------------------------------------------------------
+
+ENDED_BY_SYSTEM = "system"
+
+
+@bp.route("/system-revoke", methods=["POST"])
+@require_auth
+@require_scope(SCOPE_PATIENTS_PROXY_ADMIN)
+def system_revoke():
+    """Revoke a patient's proxy grants + pending invites. Idempotent.
+
+    Body: {patient_guid, reason?}. `reason` is recorded for the audit — e.g.
+    'account_suspended', 'patient_unlinked', 'inactivity'. An absent patient is
+    not an error (nothing to revoke); the cascade is fire-and-forget.
+    """
+    data = request.get_json(silent=True) or {}
+    raw = (data.get("patient_guid") or "").strip()
+    try:
+        patient_guid = UUID(raw)
+    except (ValueError, TypeError):
+        return _bad("patient_guid must be a GUID")
+    reason = (data.get("reason") or "patient_app_access_ended").strip()[:200]
+
+    now = utcnow()
+    grants_revoked = 0
+    for grant in (PatientProxyGrant.query
+                  .filter(PatientProxyGrant.patient_guid == patient_guid).all()):
+        if grant.revoked_at is not None:
+            continue
+        grant.revoked_at = now
+        grant.revoked_by_role = ENDED_BY_SYSTEM
+        grant.revoked_reason = reason
+        _proxy_audit("proxy_grant_revoked", grant=grant,
+                     actor_guid=None, actor_type="system",
+                     detail_extra={"revoked_by_role": ENDED_BY_SYSTEM,
+                                   "reason": reason})
+        grants_revoked += 1
+
+    invites_revoked = 0
+    for inv in (PatientProxyInvite.query
+                .filter(PatientProxyInvite.patient_guid == patient_guid).all()):
+        if not inv.is_redeemable():
+            continue
+        inv.revoked_at = now
+        inv.revoked_by_user_guid = None
+        _invite_audit("proxy_invite_revoked", invite=inv,
+                      actor_guid=None, actor_type="system",
+                      detail_extra={"reason": reason})
+        invites_revoked += 1
+
+    db.session.commit()
+    return jsonify({"patient_guid": str(patient_guid),
+                    "grants_revoked": grants_revoked,
+                    "invites_revoked": invites_revoked,
+                    "reason": reason}), 200

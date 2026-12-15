@@ -161,6 +161,12 @@ REASON_NO_PROXY_GRANT = "no_proxy_grant"
 REASON_PROXY_GRANT_INACTIVE = "proxy_grant_inactive"
 REASON_PROXY_WRITE_REFUSED = "proxy_write_refused"
 REASON_PROXY_ACTION_RESERVED = "proxy_action_reserved_to_patient"
+# #1101: the live belt. A proxy may not read for a patient whose eps record is
+# archived — the care side has retired it, so a next-of-kin grant on it is moot.
+# Defence-in-depth under the cascade that revokes grants when the patient app
+# ceases: even a grant the cascade somehow missed cannot be used on an archived
+# record. Mapped to the SAME generic refusal as the grant reasons.
+REASON_PROXY_PATIENT_INACTIVE = "proxy_patient_inactive"
 
 # A proxy is READ-ONLY. This is the #729/#760 lesson stated as code: on
 # this platform, twice, an identity added so that it could READ turned
@@ -200,6 +206,7 @@ def evaluate_proxy_access(
     at=None,
     method="GET",
     action=None,
+    patient_archived=False,
 ):
     """Decide one read performed by a proxy acting for ``patient_guid``.
 
@@ -237,6 +244,12 @@ def evaluate_proxy_access(
     if not patient_guid or not proxy_user_guid:
         # Missing input falls to the SAFE value, as everywhere above.
         return False, None, REASON_NO_PROXY_GRANT
+
+    # #1101 live belt: an archived (or missing) patient record is never readable
+    # by a proxy, whatever grant exists. Checked before the grant match so the
+    # audit records WHY, and mapped to the same generic refusal downstream.
+    if patient_archived:
+        return False, None, REASON_PROXY_PATIENT_INACTIVE
 
     pg, px = str(patient_guid), str(proxy_user_guid)
     matching = [
