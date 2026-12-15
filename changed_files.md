@@ -2102,3 +2102,12 @@ deployed.
 
 - 2026-12-04 #1028: app/services/service_identity.py - the EPS SSO pair is used on every host and outside a request (was: only eps.pdhc.se), so sso can drop the _IPS pair; tests/test_eps_rename_1017.py
 - 2026-12-05 #1028: gateway/deploy/smoke_siblings.py (sso pair check reads sso_client_pair, _EPS)
+
+## 2026-12-15 — EPS C3b (#1101): patient-minted proxy invite (QR/OCR)
+- gateway/app/models/patient_proxy_invite.py (new) — PatientProxyInvite (token hashed at rest, two clocks, status derived).
+- gateway/app/models/__init__.py — register PatientProxyInvite.
+- gateway/migrations/add_patient_proxy_invites.sql (new) — table for existing DBs (fresh gets it from create_all).
+- gateway/app/api/patient_proxy_routes.py — POST /invites (mint, @require_patient), GET /invites, POST /invites/<guid>/revoke, POST /redeem (@require_proxy_self, relative redeems as self -> mints grant). Token sha256, flat 404 on miss.
+- gateway/app/services/patient_extract.py — new proxy_invites section (#1059 coverage); token/hash never exported.
+- gateway/tests/test_eps_patient_proxy_invite_1101.py (new) — 16 tests.
+- gateway/tests/test_patient_extract_1059.py — section list + coverage updated for proxy_invites.

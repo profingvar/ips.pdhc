@@ -25,16 +25,21 @@ through it would reopen exactly the hole it exists to close. A separate
 route with a separate decorator cannot widen that surface by accident.
 """
 
-from datetime import datetime
+import hashlib
+import secrets
+from datetime import datetime, timedelta
 from uuid import UUID
 
-from flask import Blueprint, g, jsonify, request
+from flask import Blueprint, current_app, g, jsonify, request
 
 from app.models.base import db, utcnow
 from app.models.patient_index import PatientIndex
 from app.models.patient_proxy_grant import (
     PatientProxyGrant, PROXY_SCOPES, PROXY_GRANTED_VIA,
     SCOPE_READ_AS_PATIENT, ENDED_BY_PATIENT, ENDED_BY_PROXY,
+)
+from app.models.patient_proxy_invite import (
+    PatientProxyInvite, STATUS_REDEEMED, STATUS_REVOKED,
 )
 from app.services.auth_service import require_patient, require_proxy_self
 from app.services.care_access_policy import proxy_mutation_allowed
@@ -299,3 +304,239 @@ def revoke_own_grant(grant_guid):
     )
     db.session.commit()
     return jsonify(grant.to_dict()), 200
+
+
+# ---------------------------------------------------------------------------
+# EPS C3b (#1101) — invite a relative who has NO account yet, via a QR/OCR code.
+#
+# The patient generates a scannable invite in the patient app. The relative
+# scans it, logs in / creates a 'relative' account (sso, #890), and the invite
+# is REDEEMED into a real PatientProxyGrant bound to that account. The patient
+# can also "drag the invite back in" (revoke) before anyone scans it.
+# See plans/eps_relative_identity.md §2.
+# ---------------------------------------------------------------------------
+
+DEFAULT_INVITE_TTL_HOURS = 168   # 7 days — the QR must not work for ever.
+MAX_INVITE_TTL_HOURS = 720       # 30 days.
+
+
+def _hash_token(raw: str) -> str:
+    """sha256 hex — the same at-rest treatment as api_keys. The raw token is
+    never stored, so a database read cannot reconstruct a live invite."""
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _redeem_base_url():
+    # The relative's account comes into being in sso (#890), so the redeem page
+    # lives there. Configurable; defaults to the sso base ips already knows.
+    base = (current_app.config.get("RELATIVE_REDEEM_BASE_URL")
+            or current_app.config.get("OAUTH_BASE_URL")
+            or "https://sso.pdhc.se")
+    return base.rstrip("/")
+
+
+def _invite_audit(event_type, *, invite, actor_guid, actor_type,
+                  detail_extra=None):
+    base = {"mechanism": "patient_proxy_invite",
+            "invite_guid": str(invite.guid)}
+    if detail_extra:
+        base.update(detail_extra)
+    from app.models.audit_log import AuditLog
+    entry = AuditLog(
+        actor_guid=UUID(str(actor_guid)) if actor_guid else None,
+        actor_type=actor_type,
+        actor_label=f"{actor_type}:{actor_guid}",
+        patient_guid=UUID(str(invite.patient_guid)),
+        event_type=event_type,
+        resource_type="PatientProxyInvite",
+        resource_guid=invite.guid,
+        request_path=request.path,
+        request_method=request.method,
+        ip_address=request.remote_addr,
+        session_id=(g.access_blob.get("session_id")
+                    if isinstance(getattr(g, "access_blob", None), dict)
+                    else None),
+        detail=base,
+    )
+    db.session.add(entry)
+    db.session.flush()
+    return entry
+
+
+@bp.route("/invites", methods=["POST"])
+@require_patient
+def create_invite():
+    """The patient mints an invite and gets a one-time token for a QR/OCR code.
+
+    ONLY the patient (A3). The raw token is returned ONCE and never stored —
+    only its sha256 hash is kept. Body (all optional): proxy_label, scope,
+    grant_valid_from, grant_valid_to, invite_ttl_hours.
+    """
+    if not proxy_mutation_allowed(actor_role="patient", mutation="create"):
+        return _bad("Only the patient may create a proxy invite", 403)
+    patient = _patient_or_404(g.patient_guid)
+    if patient is None:
+        return _bad("Patient record not found in IPS", 404)
+
+    data = request.get_json(silent=True) or {}
+
+    scope = (data.get("scope") or SCOPE_READ_AS_PATIENT).strip()
+    if scope not in PROXY_SCOPES:
+        return _bad("scope must be one of: " + ", ".join(PROXY_SCOPES),
+                    extra={"allowed_scopes": list(PROXY_SCOPES)})
+
+    valid_from, err = _parse_dt(data.get("grant_valid_from"), "grant_valid_from")
+    if err:
+        return err
+    valid_to, err = _parse_dt(data.get("grant_valid_to"), "grant_valid_to")
+    if err:
+        return err
+    if valid_from and valid_to and valid_to <= valid_from:
+        return _bad("grant_valid_to must be after grant_valid_from")
+
+    ttl = data.get("invite_ttl_hours", DEFAULT_INVITE_TTL_HOURS)
+    try:
+        ttl = int(ttl)
+    except (ValueError, TypeError):
+        return _bad("invite_ttl_hours must be a whole number of hours")
+    if ttl < 1 or ttl > MAX_INVITE_TTL_HOURS:
+        return _bad(
+            f"invite_ttl_hours must be between 1 and {MAX_INVITE_TTL_HOURS}")
+
+    raw_token = secrets.token_urlsafe(32)  # 256 bits of entropy
+    invite = PatientProxyInvite(
+        patient_guid=patient.guid,
+        token_hash=_hash_token(raw_token),
+        scope=scope,
+        proxy_label=(data.get("proxy_label") or None),
+        grant_valid_from=valid_from,
+        grant_valid_to=valid_to,
+        created_by_user_guid=UUID(str(g.patient_guid)),
+        expires_at=utcnow() + timedelta(hours=ttl),
+    )
+    db.session.add(invite)
+    db.session.flush()
+    _invite_audit("proxy_invite_created", invite=invite,
+                  actor_guid=g.patient_guid, actor_type="patient",
+                  detail_extra={"scope": scope})
+    db.session.commit()
+
+    body = invite.to_dict()
+    # The one-time secret and what the app needs to render the code — returned
+    # ONLY here, never again. The QR encodes redeem_url; ocr_code is the same
+    # secret as a typed fallback for a reader who cannot scan.
+    body["token"] = raw_token
+    body["redeem_url"] = f"{_redeem_base_url()}/relative/redeem/{raw_token}"
+    body["ocr_code"] = raw_token
+    return jsonify(body), 201
+
+
+@bp.route("/invites", methods=["GET"])
+@require_patient
+def list_invites():
+    """The patient lists their own invites. The token is NEVER returned."""
+    patient = _patient_or_404(g.patient_guid)
+    if patient is None:
+        return _bad("Patient record not found in IPS", 404)
+    pending_only = request.args.get("pending", "false").lower() in (
+        "1", "true", "yes")
+    rows = (PatientProxyInvite.query
+            .filter(PatientProxyInvite.patient_guid == patient.guid)
+            .order_by(PatientProxyInvite.created_at.desc())
+            .all())
+    if pending_only:
+        rows = [r for r in rows if r.is_redeemable()]
+    return jsonify({"patient_guid": str(patient.guid),
+                    "count": len(rows),
+                    "invites": [r.to_dict() for r in rows]}), 200
+
+
+@bp.route("/invites/<invite_guid>/revoke", methods=["POST"])
+@require_patient
+def revoke_invite(invite_guid):
+    """The patient drags a not-yet-redeemed invite back in."""
+    if not proxy_mutation_allowed(actor_role="patient", mutation="revoke"):
+        return _bad("Not permitted", 403)
+    try:
+        guid_obj = UUID(str(invite_guid))
+    except (ValueError, TypeError):
+        return _bad("invite_guid must be a GUID", 404)
+    invite = PatientProxyInvite.query.filter_by(guid=guid_obj).first()
+    # Scoped to the acting patient: another patient's invite is ABSENT.
+    if invite is None or str(invite.patient_guid) != str(g.patient_guid):
+        return _bad("Invite not found", 404)
+    status = invite.status()
+    if status == STATUS_REVOKED:
+        return jsonify(invite.to_dict()), 200  # idempotent
+    if status == STATUS_REDEEMED:
+        # Too late to drag back — it is already a grant. Revoke the grant.
+        return _bad("Invite already redeemed; revoke the grant instead", 409,
+                    extra={"grant_guid": str(invite.grant_guid)})
+    invite.revoked_at = utcnow()
+    invite.revoked_by_user_guid = UUID(str(g.patient_guid))
+    _invite_audit("proxy_invite_revoked", invite=invite,
+                  actor_guid=g.patient_guid, actor_type="patient")
+    db.session.commit()
+    return jsonify(invite.to_dict()), 200
+
+
+@bp.route("/redeem", methods=["POST"])
+@require_proxy_self
+def redeem_invite():
+    """The relative redeems an invite as THEMSELVES, minting the grant.
+
+    Authenticated as a logged-in relative (require_proxy_self). Body: {token}.
+    The token is the authority the PATIENT created; redemption binds the grant
+    to the relative's own sso user_guid. Every non-redeemable case (not found,
+    expired, revoked, already redeemed) returns one flat 404 so a token learns
+    nothing.
+    """
+    data = request.get_json(silent=True) or {}
+    raw_token = (data.get("token") or "").strip()
+    if not raw_token:
+        return _bad("token is required")
+    invite = PatientProxyInvite.query.filter_by(
+        token_hash=_hash_token(raw_token)).first()
+    if invite is None or not invite.is_redeemable():
+        return _bad("Invite not found or no longer valid", 404)
+
+    proxy_guid = UUID(str(g.proxy_user_guid))
+    patient = _patient_or_404(invite.patient_guid)
+    if patient is None:
+        return _bad("Patient record not found in IPS", 404)
+
+    # "Only one ACTIVE grant per (patient, proxy)" — the same rule create_grant
+    # enforces, so a redeem cannot stack a second live grant on the pair.
+    existing = (PatientProxyGrant.query
+                .filter(PatientProxyGrant.patient_guid == patient.guid,
+                        PatientProxyGrant.proxy_user_guid == proxy_guid)
+                .all())
+    if any(r.is_active() for r in existing):
+        return _bad("You already have active access to this patient", 409)
+
+    grant = PatientProxyGrant(
+        patient_guid=patient.guid,
+        proxy_user_guid=proxy_guid,
+        proxy_label=invite.proxy_label,
+        scope=invite.scope,
+        valid_from=invite.grant_valid_from or utcnow(),
+        valid_to=invite.grant_valid_to,
+        granted_by_user_guid=UUID(str(invite.patient_guid)),
+        granted_via="portal",
+        granted_note="redeemed from invite",
+    )
+    db.session.add(grant)
+    db.session.flush()
+
+    invite.redeemed_at = utcnow()
+    invite.redeemed_by_user_guid = proxy_guid
+    invite.grant_guid = grant.guid
+
+    _invite_audit("proxy_invite_redeemed", invite=invite,
+                  actor_guid=g.proxy_user_guid, actor_type="proxy",
+                  detail_extra={"grant_guid": str(grant.guid)})
+    _proxy_audit("proxy_grant_created", grant=grant,
+                 actor_guid=g.proxy_user_guid, actor_type="proxy",
+                 detail_extra={"via": "invite_redeem"})
+    db.session.commit()
+    return jsonify(grant.to_dict()), 201
