@@ -511,11 +511,27 @@ def require_patient_or_proxy(f):
                         "more than one patient", 400,
                     )
 
+            # #1101 live belt: a proxy may not read for an archived (or missing)
+            # patient record, whatever grant exists. The grant resolving live
+            # already drops a cascade-revoked grant on the next request; this
+            # covers a cascade that was somehow missed.
+            patient_archived = False
+            if subject:
+                from app.models.patient_index import PatientIndex
+                from uuid import UUID as _UUID
+                try:
+                    _pi = PatientIndex.query.filter_by(
+                        guid=_UUID(str(subject))).first()
+                except (ValueError, TypeError):
+                    _pi = None
+                patient_archived = (_pi is None) or (_pi.archived_at is not None)
+
             allowed, basis, reason = evaluate_proxy_access(
                 patient_guid=subject,
                 proxy_user_guid=proxy_user_guid,
                 grants=grants,
                 method=request.method,
+                patient_archived=patient_archived,
             )
             _audit_proxy_decision(
                 proxy_user_guid=proxy_user_guid,
@@ -712,6 +728,11 @@ SCOPE_PATIENTS_SELF_REGISTER = "patients:self-register"
 #: POST /patients/<guid>/identifier-match and nothing else. The answer is a
 #: yes/no: the number itself never leaves eps.
 SCOPE_PATIENTS_IDENTIFIER_MATCH = "patients:identifier-match"
+#: sso.pdhc's cascade (#1101): when a patient's app access ends (account
+#: suspended/closed, patient-link removed, or long inactivity), revoke all that
+#: patient's proxy grants and pending invites. Opens
+#: POST /patients/proxy-grants/system-revoke and nothing else.
+SCOPE_PATIENTS_PROXY_ADMIN = "patients:proxy-admin"
 
 
 def key_holds_scope(scope: str) -> bool:

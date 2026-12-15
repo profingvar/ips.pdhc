@@ -184,7 +184,8 @@ def test_affiliated_nurse_gets_the_extract(api, db, full):
     assert body["schema"] == "pdhc.patient-extract/1" and body["service"] == "eps.pdhc"
     assert body["patient_guid"] == full["pa"] and body["complete"] is True
     assert [s["key"] for s in body["sections"]] == [
-        "identity", "care_units", "contacts", "related_persons", "proxy_grants", "blocks",
+        "identity", "care_units", "contacts", "related_persons", "proxy_grants",
+        "proxy_invites", "blocks",
         "consents", "emergency_access", "patient_card", "conditions", "summary",
         "eps_documents", "eps_deliveries"]
 

@@ -69,6 +69,7 @@ from app.models.patient_block import PatientBlock
 from app.models.patient_consent import PatientConsent
 from app.models.patient_index import PatientClinicAssignment, PatientIndex
 from app.models.patient_proxy_grant import PatientProxyGrant
+from app.models.patient_proxy_invite import PatientProxyInvite
 from app.models.push_destination import PushDestination
 from app.models.push_job import PushJob
 from app.services import euips_sections as euips
@@ -96,6 +97,7 @@ TABLE_COVERAGE: dict[str, tuple[str, ...]] = {
     "patient_consents": ("consents",),
     "emergency_access": ("emergency_access",),
     "patient_proxy_grants": ("proxy_grants",),
+    "patient_proxy_invites": ("proxy_invites",),
     "ips_cards": ("eps_documents",),
     "ips_snapshots": ("eps_documents",),
     "push_jobs": ("eps_deliveries",),
@@ -596,6 +598,40 @@ def _proxy(pi: PatientIndex) -> dict:
         "Återkallas på sin egen rad: en version per behörighet.")
 
 
+def _proxy_invites(pi: PatientIndex) -> dict:
+    rows = (db.session.query(PatientProxyInvite).filter_by(patient_guid=pi.guid)
+            .order_by(PatientProxyInvite.created_at).all())
+    items = []
+    for inv in rows:
+        ev = [{"event": "created", "at": _iso(inv.created_at),
+               "by": _s(inv.created_by_user_guid)}]
+        if inv.redeemed_at:
+            ev.append({"event": "redeemed", "at": _iso(inv.redeemed_at),
+                       "by": _s(inv.redeemed_by_user_guid),
+                       "grant_guid": _s(inv.grant_guid)})
+        if inv.revoked_at:
+            ev.append({"event": "revoked", "at": _iso(inv.revoked_at),
+                       "by": _s(inv.revoked_by_user_guid)})
+        status = inv.status()
+        summary = (f"Inbjudan för {inv.proxy_label or 'närstående'} ({inv.scope}), "
+                   f"skapad {_d(inv.created_at)}, giltig t.o.m. {_d(inv.expires_at)}; "
+                   f"status: {status}"
+                   + (f"; blev behörighet {_s(inv.grant_guid)}" if inv.grant_guid
+                      else ""))
+        # row=inv.to_dict() carries NO token or hash — the invite's secret is
+        # never stored and so can never reach the extract.
+        items.append(_item("PatientProxyInvite", inv.guid, [_version(
+            1, event_time=inv.created_at, recorded_at=inv.created_at,
+            author=_author(inv.created_by_user_guid),
+            status=status, summary_sv=summary,
+            fhir=None, row=inv.to_dict())], events=ev))
+    return _section(
+        "proxy_invites", "Inbjudningar till ombud (QR/OCR)", items,
+        "Inbjudningar patienten skapat för att ge en närstående behörighet "
+        "(#1101). En inlöst inbjudan pekar på behörigheten den blev. "
+        "Engångskoden lagras aldrig och finns därför inte här.")
+
+
 def _snapshot_summary(s: IpsSnapshot, card: IpsCard) -> str:
     return (f"EPS-dokument ({s.mode}) skapat {_d(s.created_at)}, sammanställningsdatum "
             f"{_d(s.composition_date)}, {s.resource_count if s.resource_count is not None else '?'} "
@@ -684,6 +720,7 @@ def build(pi: PatientIndex) -> dict:
                  "Närstående som egna resurser, alla versioner. Närstående som "
                  "patienten själv angett och vården godkänt står under Mitt patientkort."),
         _proxy(pi),
+        _proxy_invites(pi),
         _blocks(pi),
         _consents(pi),
         _emergency(pi),

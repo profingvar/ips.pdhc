@@ -19,6 +19,9 @@ from app.models.emergency_access import EmergencyAccess
 from app.models.patient_proxy_grant import (
     PatientProxyGrant, PROXY_SCOPES,
 )
+# EPS C3b (#1101): a patient-minted invite (QR/OCR) that becomes a grant on
+# redemption, for inviting a relative who has no account yet.
+from app.models.patient_proxy_invite import PatientProxyInvite
 from app.models.host_usage import HostUsage  # #1017
 
 __all__ = [
@@ -43,5 +46,6 @@ __all__ = [
     "EmergencyAccess",
     "PatientProxyGrant",
     "PROXY_SCOPES",
+    "PatientProxyInvite",
     "HostUsage",
 ]
