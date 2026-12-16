@@ -2573,3 +2573,19 @@ decorator consumers (clinic/care_access/audit) 265 green; full suite 1716 pass,
 (no pip), release dir updated, rollback ips-app:pre_anhread + file backups.
 Verified: health 200, live evaluate_proxy_access(Mutter→Elias) GET=allowed /
 POST=proxy_write_refused, siblings 200. NEXT: patientapp relative read-only mode.
+
+#1104 (2026-12-16) — step 4 eps side (care view + relative-facing list). Branch
+anhorig-dashboard-eps-1104. CARE endpoints on /api/v1/patients, gated EXACTLY like
+/patientkort (_summary_reader_patient: 400 / same 404 for unknown-or-out-of-scope
+/ 503): GET /<guid>/proxy-grants (active grants only), POST
+/<guid>/proxy-grants/<g>/revoke (a professional at the patient's unit withdraws a
+grant — revoked_by_role='care', ENDED_BY_CARE; idempotent 200), GET
+/<guid>/proxy-access-log (the proxy audit proxy_access_granted/refused for the
+patient — the "who logged in / who read" log). A relative is refused by the
+decorator (no allow_proxy); a non-affiliated professional gets the same 404 as
+nobody. RELATIVE-FACING: GET /api/v1/patient/proxy-grants/mine-as-proxy
+(require_proxy_self) returns the caller's own ACTIVE grants with patient_display
+(given+family name) and care_unit_guid (active clinic's organisation_guid), never
+the personnummer — the patient app uses it to resolve which patient a relative
+acts for. Tests: test_eps_care_proxy_1104.py 9 (4 positive proven to fail without
+the routes). Full eps suite 1725 pass, 1 skip. NOT deployed (coordinator deploys).

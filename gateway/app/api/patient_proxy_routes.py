@@ -366,6 +366,50 @@ def _invite_audit(event_type, *, invite, actor_guid, actor_type,
     return entry
 
 
+@bp.route("/mine-as-proxy", methods=["GET"])
+@require_proxy_self
+def list_my_grants_as_proxy():
+    """#1104: the authenticated RELATIVE's own ACTIVE grants, so the patient app
+    can resolve which patient(s) they may read (and default when there is one).
+
+    Admitted by ``require_proxy_self`` — the caller, not a patient, not care.
+    Returns only grants naming THIS proxy and active now; a revoked or expired
+    grant is omitted. ``patient_display`` is the name; the personnummer is NEVER
+    returned. ``care_unit_guid`` is the patient's ACTIVE clinic's organisation.
+    """
+    from app.models.patient_index import PatientIndex, PatientClinicAssignment
+    from app.models.clinic import Clinic
+    proxy_user_guid = g.proxy_user_guid
+    grants = (PatientProxyGrant.query
+              .filter(PatientProxyGrant.proxy_user_guid == proxy_user_guid)
+              .order_by(PatientProxyGrant.granted_at.desc()).all())
+    out = []
+    for gr in grants:
+        if not gr.is_active():
+            continue
+        pi = PatientIndex.query.filter_by(guid=gr.patient_guid).first()
+        display = None
+        org = None
+        if pi is not None:
+            display = (f"{pi.given_name or ''} {pi.family_name or ''}".strip()
+                       or None)
+            asg = (PatientClinicAssignment.query
+                   .filter_by(patient_guid=pi.guid, ended_at=None).first())
+            if asg is not None:
+                clinic = Clinic.query.filter_by(guid=asg.clinic_guid).first()
+                if clinic is not None and clinic.organisation_guid:
+                    org = str(clinic.organisation_guid)
+        out.append({
+            "grant_guid": str(gr.guid),
+            "patient_guid": str(gr.patient_guid),
+            "patient_display": display,
+            "care_unit_guid": org,
+            "granted_at": gr.granted_at.isoformat() if gr.granted_at else None,
+            "scope": gr.scope,
+        })
+    return jsonify({"grants": out}), 200
+
+
 @bp.route("/invites", methods=["POST"])
 @require_patient
 def create_invite():

@@ -88,6 +88,9 @@ PROXY_GRANTED_VIA = ("portal", "in_person", "paper", "phone", "other")
 # Which party ended it. Both may (A3); only the patient may create.
 ENDED_BY_PATIENT = "patient"
 ENDED_BY_PROXY = "proxy"
+# #1104: the care team may also withdraw a next-of-kin grant for a patient at
+# their unit ("dra in för vården"). A third party on the SAME revoke column.
+ENDED_BY_CARE = "care"
 
 
 class PatientProxyGrant(db.Model):
