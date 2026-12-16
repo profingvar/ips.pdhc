@@ -20,7 +20,8 @@ from flask import Blueprint, current_app, g, jsonify
 
 from app.models.base import db
 from app.models.patient_index import PatientIndex
-from app.services.auth_service import require_auth_or_care_bearer
+from app.services.auth_service import (require_auth_or_care_bearer,
+                                       proxy_may_read_patient)
 from app.services.guids import is_uuid
 
 bp = Blueprint("patient_extract_api", __name__, url_prefix="/api/v1/patient-extract")
@@ -38,7 +39,7 @@ def _audit(guid, outcome, **detail):
 
 
 @bp.route("/<guid>", methods=["GET"])
-@require_auth_or_care_bearer
+@require_auth_or_care_bearer(allow_proxy=True)
 def patient_extract(guid):
     from app.services import patient_export as px
     from app.services import patient_extract as ex
@@ -59,12 +60,17 @@ def patient_extract(guid):
     if pi is None:
         _audit(guid, "not_found", reason="no_such_patient")
         return jsonify(_NOT_FOUND), 404
+    blob = getattr(g, "bearer_blob", None)
+    # #890/#1101: a next-of-kin relative with an active read grant may take out
+    # the extract. Evaluated (and audited) first; it does not depend on the
+    # care-scope export below, so it survives an exportable() failure.
+    is_proxy = proxy_may_read_patient(guid, blob)
     try:
         allowed, _ = px.exportable([guid])
-        ok = guid in allowed and ex.d9_allows(guid, getattr(g, "bearer_blob", None))
+        ok = is_proxy or (guid in allowed and ex.d9_allows(guid, blob))
     except Exception:  # noqa: BLE001 — fail closed
         db.session.rollback()
-        ok = False
+        ok = is_proxy
     if not ok:
         _audit(guid, "denied", reason="out_of_scope")
         return jsonify(_NOT_FOUND), 404
