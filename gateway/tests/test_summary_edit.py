@@ -318,10 +318,74 @@ def test_the_page_names_the_author_of_every_entry_and_offers_the_right_action(cl
     assert "Mätvärden kommer via vårdens beställningar" in html
 
 
-def test_an_unbacked_row_keeps_the_ej_forankrad_line(client, db, seed, cdr):
+def test_an_unbacked_medication_offers_care_an_avsluta(client, db, seed, cdr):
+    # #1110: a patient-reported med is now endable by care (was "ej förankrad").
     _eps_row(db, seed, "MedicationStatement", {
         "resourceType": "MedicationStatement", "id": str(uuid.uuid4()), "status": "recorded",
         "subject": {"reference": f"Patient/{seed.guid}"},
         "medication": {"concept": {"text": "Gammal Alvedon"}}})
     html = client.get(f"/admin/patients/{seed.guid}/sammanfattning").get_data(as_text=True)
-    assert "Ej förankrade i CDR (kan inte ändras här):\n      Gammal Alvedon" in html
+    assert "Patientrapporterade (kan avslutas av vården):" in html
+    assert "Gammal Alvedon" in html
+    assert 'name="action" value="end_unbacked"' in html
+
+
+def test_an_unbacked_allergy_keeps_the_ej_forankrad_line(client, db, seed, cdr):
+    # the Avsluta affordance is medication-only; other types keep the old line.
+    _eps_row(db, seed, "AllergyIntolerance", {
+        "resourceType": "AllergyIntolerance", "id": str(uuid.uuid4()),
+        "patient": {"reference": f"Patient/{seed.guid}"}, "code": {"text": "Morot"}})
+    html = client.get(f"/admin/patients/{seed.guid}/sammanfattning").get_data(as_text=True)
+    assert "Ej förankrade i CDR (kan inte ändras här):" in html and "Morot" in html
+
+
+def test_end_unbacked_authors_an_ended_care_med_superseding_the_report(client, seed, cdr):
+    # #1110: ending a PATIENT-REPORTED med writes a NEW care MedicationStatement
+    # already ended (adherence stopped + ended-by) that supersedes the EPS entry.
+    eps_id = str(uuid.uuid4())
+    tok = _csrf(client, seed)
+    r = client.post(f"/admin/patients/{seed.guid}/sammanfattning/uppmarksamhet",
+                    data={"csrf": tok, "resource_type": "MedicationStatement",
+                          "action": "end_unbacked", "eps_id": eps_id, "text": "Metylfenidat"})
+    assert r.status_code == 302
+    (method, url, body, h), = cdr.sent
+    assert (method, url) == ("POST", "https://cdr.test/api/v1/record/fhir/MedicationStatement")
+    assert body["medication"]["concept"]["text"] == "Metylfenidat"
+    assert body["adherence"]["code"]["coding"][0]["code"] == "stopped"
+    exts = {e["url"]: e for e in body.get("extension", [])}
+    assert w.ENDED_BY_URL in exts
+    assert exts[w.SUPERSEDES_URL]["valueString"] == eps_id
+    assert cdr.synced == [(str(seed.guid), "eps_edit")]
+
+
+def test_end_unbacked_refuses_non_medication(client, seed, cdr):
+    tok = _csrf(client, seed)
+    r = client.post(f"/admin/patients/{seed.guid}/sammanfattning/uppmarksamhet",
+                    data={"csrf": tok, "resource_type": "Flag", "action": "end_unbacked",
+                          "eps_id": str(uuid.uuid4()), "text": "x"})
+    assert r.status_code == 400 and cdr.sent == []
+
+
+def test_alert_rows_hides_a_patient_reported_med_superseded_by_a_care_end(client, db, seed):
+    from app.admin import _alert_rows
+    pr_id = str(uuid.uuid4())
+    db.session.add(FhirResource(
+        resource_type="MedicationStatement", resource_id=pr_id,
+        patient_guid=seed.guid, status="active",
+        resource_json={"resourceType": "MedicationStatement", "id": pr_id,
+                       "status": "recorded",
+                       "medication": {"concept": {"text": "Metylfenidat"}}}))
+    care_id, cdr_guid = str(uuid.uuid4()), str(uuid.uuid4())
+    db.session.add(FhirResource(
+        resource_type="MedicationStatement", resource_id=care_id,
+        patient_guid=seed.guid, status="active",
+        resource_json={"resourceType": "MedicationStatement", "id": care_id,
+                       "status": "recorded",
+                       "medication": {"concept": {"text": "Metylfenidat"}},
+                       "identifier": [{"system": "https://cdr.pdhc.se/fhir/MedicationStatement",
+                                       "value": cdr_guid}],
+                       "extension": [{"url": w.SUPERSEDES_URL, "valueString": pr_id}]}))
+    db.session.commit()
+    backed, other = _alert_rows(str(seed.guid))
+    assert pr_id not in [e.get("resource_id") for e in other]      # hidden
+    assert care_id in [e.get("resource_id") for e in backed]       # care end shown

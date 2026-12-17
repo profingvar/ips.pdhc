@@ -1327,8 +1327,16 @@ def _alert_rows(guid):
     rows = db.session.query(FhirResource).filter(
         FhirResource.patient_guid == guid, FhirResource.status == "active",
         FhirResource.resource_type.in_(_SUMMARY_TYPES)).all()
+    superseded: set = set()
     for r in rows:
         rj = r.resource_json or {}
+        # #1110: a care MedicationStatement that ends a patient-reported med
+        # names the EPS entry it supersedes; that entry is hidden below so the
+        # summary shows ONE ended row.
+        for ext in rj.get("extension") or []:
+            if (isinstance(ext, dict) and ext.get("url") == w.SUPERSEDES_URL
+                    and ext.get("valueString")):
+                superseded.add(ext["valueString"])
         ident = next((i for i in rj.get("identifier") or []
                       if i.get("system") == sync.cdr_system(r.resource_type)), None)
         e = entry(r)
@@ -1339,6 +1347,7 @@ def _alert_rows(guid):
         e["error"] = (e.get("status") or "") == "entered-in-error"
         (backed if e["cdr_guid"] else other).append(e)
     key = lambda e: (not e["open"], e["display"].lower())  # noqa: E731
+    other = [e for e in other if e.get("resource_id") not in superseded]
     return sorted(backed, key=key), sorted(other, key=key)
 
 
@@ -1403,7 +1412,7 @@ def summary_edit_alert(guid):
     user = g.admin_user or {}
     rtype = request.form.get("resource_type")
     action = request.form.get("action")
-    if rtype not in _SUMMARY_TYPES or action not in ("create", "end"):
+    if rtype not in _SUMMARY_TYPES or action not in ("create", "end", "end_unbacked"):
         abort(400)
     pg = str(patient.guid)
     f = request.form
@@ -1428,6 +1437,27 @@ def summary_edit_alert(guid):
                 body = w.procedure_body(pg, text=text, author=who, code=code, when=day)
             else:
                 body = w.device_body(pg, text=text, author=who, code=code, start=day)
+            cdr_guid = etag = None
+        elif action == "end_unbacked":
+            # #1110: end a PATIENT-REPORTED medication. It is backed by CDR
+            # observations (not a MedicationStatement), so it has no cdr_guid
+            # to version. Care authors a NEW CDR MedicationStatement already in
+            # the ended state (cdr_alert_write.ended -> adherence stopped +
+            # ended-by), carrying a supersedes extension that names the
+            # patient-reported EPS entry. _alert_rows then hides that entry, so
+            # the summary shows ONE ended row and nothing of the patient's own
+            # report is touched (append-only).
+            if rtype != "MedicationStatement":
+                abort(400)
+            who = w.author_of(user)
+            text = (f.get("text") or "").strip()
+            eps_id = (f.get("eps_id") or "").strip()
+            if not text or not eps_id:
+                abort(400)
+            body = w.ended("MedicationStatement",
+                           w.medication_body(pg, text=text, author=who), by=who)
+            body.setdefault("extension", []).append(
+                {"url": w.SUPERSEDES_URL, "valueString": eps_id})
             cdr_guid = etag = None
         else:
             cdr_guid = request.form.get("cdr_guid") or ""

@@ -74,8 +74,33 @@
     {% endif %}
     {% set legacy = other | selectattr("resource_type", "equalto", rtype) | list %}
     {% if legacy %}
-    <p class="se-src">Ej förankrade i CDR (kan inte ändras här):
-      {% for e in legacy %}{{ e.display }}{% if not loop.last %}, {% endif %}{% endfor %}</p>
+      {% if rtype == "MedicationStatement" and may and configured %}
+      {# #1110: patientrapporterade läkemedel kan avslutas av vården — skapar en
+         vård-MedicationStatement som redan är avslutad och ersätter posten. #}
+      <p class="se-src">Patientrapporterade (kan avslutas av vården):</p>
+      <ul class="se-list">
+        {% for e in legacy %}
+        <li class="se-item">
+          <div><strong>{{ e.display }}</strong>
+            {% if e.detail %}<div class="se-meta">{{ e.detail }}</div>{% endif %}
+            <div class="se-meta se-by">Uppgift från patienten</div>
+          </div>
+          <form method="post" action="{{ url_for('admin.summary_edit_alert', guid=patient.guid) }}">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="return" value="{{ ret or '' }}">
+            <input type="hidden" name="resource_type" value="{{ rtype }}">
+            <input type="hidden" name="action" value="end_unbacked">
+            <input type="hidden" name="eps_id" value="{{ e.resource_id }}">
+            <input type="hidden" name="text" value="{{ e.display }}">
+            <button class="btn btn-sm btn-secondary" type="submit">Avsluta</button>
+          </form>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="se-src">Ej förankrade i CDR (kan inte ändras här):
+        {% for e in legacy %}{{ e.display }}{% if not loop.last %}, {% endif %}{% endfor %}</p>
+      {% endif %}
     {% endif %}
     {% if may and configured %}
     <form class="se-form" method="post" action="{{ url_for('admin.summary_edit_alert', guid=patient.guid) }}">
