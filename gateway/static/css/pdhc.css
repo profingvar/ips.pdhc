@@ -20,7 +20,13 @@ body {
   background: var(--bg);
   color: var(--text);
   line-height: 1.6;
-  font-size: 12px;
+  font-size: 15px;
+}
+
+/* QC accessibility: a visible keyboard focus ring everywhere. */
+:focus-visible {
+  outline: 3px solid var(--primary);
+  outline-offset: 2px;
 }
 
 a { color: var(--primary); text-decoration: none; }

@@ -12,7 +12,7 @@ Tarball ready at: `/Users/martiningvar/T7_sidewinder/ips.pdhc.tar.gz` (68 KB)
 Copy to server:
 
 ```bash
-scp /Users/martiningvar/T7_sidewinder/ips.pdhc.tar.gz miserver@192.168.1.154:/tmp/
+scp /Users/martiningvar/T7_sidewinder/ips.pdhc.tar.gz miserver@<mac-mini-host>:/tmp/
 ```
 
 ---
@@ -20,7 +20,7 @@ scp /Users/martiningvar/T7_sidewinder/ips.pdhc.tar.gz miserver@192.168.1.154:/tm
 ## Phase 2 — Server: Back up old version, then unpack
 
 ```bash
-ssh miserver@192.168.1.154
+ssh miserver@<mac-mini-host>
 
 # 1. Check what's running on the old install
 ls /usr/local/www/pdhcips/

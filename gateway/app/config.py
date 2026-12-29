@@ -8,13 +8,17 @@ from app.services.env_names import env_flag, env_value
 load_dotenv()
 
 
+#: The local-dev defaults. INV-04 (`boot_guard_errors`) refuses to boot
+#: with them outside TESTING / EPS_ENV=development.
+DEFAULT_SECRET_KEY = "dev-fallback-key"
+DEFAULT_DATABASE_URL = "postgresql+psycopg://ips_user:dev@localhost:9041/ips_db"
+PLACEHOLDER_SECRET_KEYS = frozenset({DEFAULT_SECRET_KEY, "dev", "change-me"})
+
+
 class Config:
     """Base configuration."""
-    SECRET_KEY = os.environ.get("SECRET_KEY", "dev-fallback-key")
-    SQLALCHEMY_DATABASE_URI = os.environ.get(
-        "DATABASE_URL",
-        "postgresql+psycopg://ips_user:dev@localhost:9041/ips_db"
-    )
+    SECRET_KEY = os.environ.get("SECRET_KEY") or DEFAULT_SECRET_KEY
+    SQLALCHEMY_DATABASE_URI = os.environ.get("DATABASE_URL") or DEFAULT_DATABASE_URL
     OAUTH_BASE_URL = os.environ.get("OAUTH_BASE_URL", "https://sso.pdhc.se")
     SSO_CLIENT_ID = os.environ.get("SSO_CLIENT_ID", "")
     SSO_CLIENT_SECRET = os.environ.get("SSO_CLIENT_SECRET", "")
@@ -97,3 +101,30 @@ config_by_name = {
     "production": ProductionConfig,
     "testing": TestingConfig,
 }
+
+
+def boot_guard_errors(cfg, environ=None) -> list[str]:
+    """INV-04 (QC DEBT-44): reasons this configuration must not serve.
+
+    Fail closed: outside TESTING and outside `EPS_ENV=development`, eps
+    refuses to start with authentication disabled, with a placeholder
+    SECRET_KEY (session cookies would be forgeable), or with the default /
+    placeholder DATABASE_URL. Returns [] when the guard does not apply or
+    nothing is wrong. Never includes a secret's value in a message.
+    """
+    environ = os.environ if environ is None else environ
+    if cfg.get("TESTING"):
+        return []
+    if (environ.get("EPS_ENV") or "").strip().lower() == "development":
+        return []
+    errors = []
+    if cfg.get("AUTH_DISABLED"):
+        errors.append("AUTH_DISABLED=true is refused outside TESTING / EPS_ENV=development")
+    secret = (cfg.get("SECRET_KEY") or "").strip()
+    if (not secret or secret in PLACEHOLDER_SECRET_KEYS
+            or secret.lower().startswith("change-me")):
+        errors.append("SECRET_KEY is empty or a placeholder")
+    db_url = (cfg.get("SQLALCHEMY_DATABASE_URI") or "").strip()
+    if not db_url or db_url == DEFAULT_DATABASE_URL or "change-me" in db_url:
+        errors.append("DATABASE_URL is empty, the built-in default, or a placeholder")
+    return errors

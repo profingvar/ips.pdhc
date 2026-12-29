@@ -304,7 +304,8 @@
               the default order.
             #}
             <form method="post" style="display:inline"
-                  action="{{ url_for('admin.unarchive_patient', guid=p.guid) if p.archived_at else url_for('admin.archive_patient', guid=p.guid) }}">
+                  action="{{ url_for('admin.unarchive_patient', guid=p.guid) if p.archived_at else url_for('admin.archive_patient', guid=p.guid) }}"
+                  {% if not p.archived_at %}onsubmit="return confirm('Arkivera patienten? Patienten försvinner från alla patientlistor tills den återställs.');"{% endif %}>
               <input type="hidden" name="q" value="{{ q or '' }}">
               <input type="hidden" name="sort" value="{{ sort }}">
               <input type="hidden" name="dir" value="{{ dir }}">

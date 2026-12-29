@@ -154,7 +154,7 @@ def validate_identifier():
     Body::
 
         {"identifiers": [
-            {"value": "19610115-1873", "birth_date": "1961-01-15"},
+            {"value": "19121212-1212", "birth_date": "1912-12-12"},
             {"value": "19611015-9638"}
         ]}
 
@@ -167,7 +167,7 @@ def validate_identifier():
 
         {"results": [
             {"value": "...", "valid": true,  "problem": null,
-             "normalised": "19610115-1873"},
+             "normalised": "19121212-1212"},
             {"value": "...", "valid": false,
              "problem": "19611015-9638 has check digit 8; the Luhn digit for
                          6110159 63 is 1", "normalised": "19611015-9638"}
@@ -660,6 +660,13 @@ def search_patients():
 
         {"patient_guids": [...], "count": n}
     """
+    # QC DEBT-42: a narrowly scoped key is refused; a professional's cohort
+    # is limited to patients with an active assignment at their clinics.
+    from app.services import patient_read_scope as _scope
+    _refusal = _scope.surface_refusal()
+    if _refusal:
+        return jsonify({"error": "forbidden", "message": _refusal}), 403
+
     data = request.get_json(silent=True) or {}
 
     def _as_list(key):
@@ -720,6 +727,10 @@ def search_patients():
         if org_guids is not None:
             q = q.join(Clinic, Clinic.guid == PatientClinicAssignment.clinic_guid)
             q = q.filter(Clinic.organisation_guid.in_(org_guids or [None]))
+
+    if not _scope.is_unrestricted():
+        q = q.filter(PatientIndex.guid.in_(
+            _scope.readable_patient_guids_subquery()))
 
     guids = sorted({str(row[0]) for row in q.distinct().all()})
     return jsonify({"patient_guids": guids, "count": len(guids)})

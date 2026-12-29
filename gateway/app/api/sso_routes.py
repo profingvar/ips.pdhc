@@ -38,9 +38,10 @@ def callback():
     state = request.args.get("state", "")
     expected_state = session.pop("sso_state", None)
     if not expected_state or state != expected_state:
+        # QC DEBT-44: never log the state values themselves.
         logger.warning(
-            "State mismatch: expected=%s got=%s session_keys=%s",
-            expected_state, state, list(session.keys()),
+            "SSO state mismatch (expected_present=%s received_present=%s)",
+            bool(expected_state), bool(state),
         )
         abort(403, "CSRF state mismatch — session cookie may have been lost")
 

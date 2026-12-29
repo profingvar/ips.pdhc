@@ -12,8 +12,31 @@ from app.services.auth_service import require_auth
 from app.services.audit_service import log_event
 from app.services.ips_generator import generate_ips_bundle
 from flask import g
+from app.services import patient_read_scope as scope
 
 bp = Blueprint("ips_api", __name__, url_prefix="/api/v1/ips")
+
+
+def _card_refusal(patient_guid):
+    """QC DEBT-42: 403 for a narrowly scoped key, or for a professional
+    without an active clinic assignment to the card's patient."""
+    reason = scope.surface_refusal()
+    if reason:
+        return jsonify({"error": "forbidden", "message": reason}), 403
+    if not scope.may_read_patient(patient_guid):
+        return jsonify({"error": "forbidden",
+                        "message": "No access to this patient"}), 403
+    return None
+
+
+def _card_or_404(guid):
+    card = db.session.query(IpsCard).filter_by(guid=guid).first()
+    if not card:
+        return None, (jsonify({"error": "Card not found"}), 404)
+    refused = _card_refusal(card.patient_guid)
+    if refused:
+        return None, refused
+    return card, None
 
 
 # ── IPS Cards ────────────────────────────────────────────────
@@ -30,6 +53,9 @@ def create_card():
     patient = db.session.query(PatientIndex).filter_by(guid=patient_guid).first()
     if not patient:
         return jsonify({"error": "Patient not found"}), 404
+    refused = _card_refusal(patient.guid)
+    if refused:
+        return refused
 
     card = IpsCard(
         patient_guid=patient.guid,
@@ -48,7 +74,13 @@ def create_card():
 @require_auth
 def list_cards():
     """List IPS cards, filterable by patient_guid and clinic_guid."""
+    reason = scope.surface_refusal()
+    if reason:
+        return jsonify({"error": "forbidden", "message": reason}), 403
     query = db.session.query(IpsCard)
+    if not scope.is_unrestricted():
+        query = query.filter(IpsCard.patient_guid.in_(
+            scope.readable_patient_guids_subquery()))
     patient_guid = request.args.get("patient_guid")
     clinic_guid = request.args.get("clinic_guid")
     if patient_guid:
@@ -63,9 +95,9 @@ def list_cards():
 @require_auth
 def get_card(guid):
     """Get a single IPS card."""
-    card = db.session.query(IpsCard).filter_by(guid=guid).first()
-    if not card:
-        return jsonify({"error": "Card not found"}), 404
+    card, err = _card_or_404(guid)
+    if err:
+        return err
     return jsonify(card.to_dict())
 
 
@@ -73,9 +105,9 @@ def get_card(guid):
 @require_auth
 def update_card(guid):
     """Update an IPS card (status, mode, title)."""
-    card = db.session.query(IpsCard).filter_by(guid=guid).first()
-    if not card:
-        return jsonify({"error": "Card not found"}), 404
+    card, err = _card_or_404(guid)
+    if err:
+        return err
 
     data = request.get_json(silent=True) or {}
     if "status" in data:
@@ -94,9 +126,9 @@ def update_card(guid):
 @require_auth
 def archive_card(guid):
     """Archive an IPS card."""
-    card = db.session.query(IpsCard).filter_by(guid=guid).first()
-    if not card:
-        return jsonify({"error": "Card not found"}), 404
+    card, err = _card_or_404(guid)
+    if err:
+        return err
     card.status = "archived"
     log_event("ips_card_archive", patient_guid=card.patient_guid, resource_guid=card.guid)
     db.session.commit()
@@ -109,9 +141,9 @@ def archive_card(guid):
 @require_auth
 def create_snapshot(guid):
     """Generate and store an IPS snapshot for a card."""
-    card = db.session.query(IpsCard).filter_by(guid=guid).first()
-    if not card:
-        return jsonify({"error": "Card not found"}), 404
+    card, err = _card_or_404(guid)
+    if err:
+        return err
 
     patient = db.session.query(PatientIndex).filter_by(guid=card.patient_guid).first()
     if not patient:
@@ -138,9 +170,9 @@ def create_snapshot(guid):
 @require_auth
 def list_snapshots(guid):
     """List snapshots for a card."""
-    card = db.session.query(IpsCard).filter_by(guid=guid).first()
-    if not card:
-        return jsonify({"error": "Card not found"}), 404
+    card, err = _card_or_404(guid)
+    if err:
+        return err
     snapshots = db.session.query(IpsSnapshot).filter_by(
         card_guid=card.guid
     ).order_by(IpsSnapshot.created_at.desc()).all()
@@ -154,6 +186,9 @@ def get_snapshot(guid):
     snapshot = db.session.query(IpsSnapshot).filter_by(guid=guid).first()
     if not snapshot:
         return jsonify({"error": "Snapshot not found"}), 404
+    _card, err = _card_or_404(snapshot.card_guid)
+    if err:
+        return err
     return jsonify(snapshot.to_dict())
 
 
@@ -164,6 +199,9 @@ def get_snapshot_bundle(guid):
     snapshot = db.session.query(IpsSnapshot).filter_by(guid=guid).first()
     if not snapshot:
         return jsonify({"error": "Snapshot not found"}), 404
+    _card, err = _card_or_404(snapshot.card_guid)
+    if err:
+        return err
 
     card = db.session.query(IpsCard).filter_by(guid=snapshot.card_guid).first()
     patient_guid = card.patient_guid if card else None

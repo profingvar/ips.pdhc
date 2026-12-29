@@ -148,6 +148,8 @@ CONSUMERS_OF_ASSIGNMENT = {
     "services/euips_batch.py preview/purge":    "ALL ROWS — bookkeeping about generated batches, not about current care",
     "services/mock_generator.py write":         "writes only",
     "admin.py write":                           "writes only",
+    "services/patient_read_scope.py professional read scope":
+        "ACTIVE ONLY (#899 rule, QC DEBT-42) — FHIR/search/IPS-card reads by a professional",
 }
 
 

@@ -675,7 +675,8 @@ class TestAppApiKeys:
     def test_create_key_returns_plaintext_once(self, client, db):
         resp = client.post(_url("/api/v1/auth/keys"), json={
             "label": "Integration Key",
-            "scopes": ["read:fhir", "write:fhir"],
+            # QC DEBT-41: scopes come from KNOWN_EPS_SCOPES (was read:fhir/write:fhir).
+            "scopes": ["fhir:read", "fhir:write"],
         })
         assert resp.status_code == 201
         data = resp.get_json()

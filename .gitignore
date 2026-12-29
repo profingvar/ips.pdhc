@@ -39,3 +39,7 @@ results/
 
 # Runtime logs
 gateway/logs/
+
+# QC DEBT-44: env backups and pre-edit copies are never tracked
+.env.bak*
+*.pre*

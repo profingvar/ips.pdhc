@@ -1,3 +1,28 @@
+## QC Batch #3 — hardening (DEBT-41..44) (2026-12-29)
+
+Branch `fix/qc-batch3-ips-hardening`, NOT DEPLOYED (review by Gemini Neon).
+Merges the live, unmerged `anhorig-dashboard-eps-1104` (#1104, #1105, #1110,
+#1120, `patient_self_routes.py`) so git matches what runs.
+
+* DEBT-41 — `/api/v1/auth/keys*`: create/list SU only; revoke/rotate SU or the
+  key's owner; an ApiKey caller cannot manage keys; scopes must be in
+  `patient_read_scope.KNOWN_EPS_SCOPES` (400 otherwise; `[]` still allowed).
+* DEBT-42 — `app/services/patient_read_scope.py`. Professional SSO callers are
+  scoped to patients with an ACTIVE assignment at their clinics (#899 rule) on
+  `/fhir/Patient/<id>`, `$ips`, `/fhir/<type>[/<id>]`, `GET /fhir/Patient`,
+  `POST /api/v1/patients/search`, `/api/v1/ips/cards*`, `/snapshots*`.
+  Service keys: unscoped (legacy) keys unchanged; keys with `fhir:read`/
+  `fhir:write` admitted; keys holding ONLY narrow scopes (blocks:read,
+  consents:emit, implants:write, external:summary, patients:*) get 403; keys
+  with an unknown scope keep legacy access. Not yet scoped: `PUT /fhir/Patient`,
+  `POST /fhir/<type>` (writes).
+* DEBT-44 — INV-04 boot guard (`config.boot_guard_errors`): refuses
+  AUTH_DISABLED, placeholder SECRET_KEY, default/placeholder DATABASE_URL unless
+  TESTING or `EPS_ENV=development`. `.dockerignore` (root + gateway), SSO state
+  values no longer logged, LAN IP removed from deploy docs.
+* UI: base font 15px, `:focus-visible` ring, confirm() on Archive (purge and
+  move-clinic already had one).
+
 
 ## #792 — euIPS document header (2026-10-08)
 
@@ -430,7 +455,7 @@ generator had produced and considered valid. Both halves were wrong:
 
 * `19610115-9638` is a **hand-written fixture** in `tests/test_euips_header.py`.
 * ips's own validator **rejects** it — `build("1961-01-15")` yields
-  `19610115-1873`. The generator is clean: 30/30 valid in a fresh pool.
+  a valid number (the test form is `19121212-1212`). The generator is clean: 30/30 valid in a fresh pool.
 
 So the local check had been **right**, and deleting it left request.pdhc silent
 about broken identifiers. `test_the_two_hand_written_fixtures_are_INVALID` pins

@@ -53,7 +53,7 @@ reflects the actual sign-off before flipping.
 ```bash
 # on the Mac
 cd ~/T7_sidewinder/ips.pdhc && git archive origin/main gateway docs \
-    -o /tmp/ips_437.tar && scp /tmp/ips_437.tar miserver@192.168.1.154:/tmp/
+    -o /tmp/ips_437.tar && scp /tmp/ips_437.tar miserver@<mac-mini-host>:/tmp/
 
 # on miserver
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"

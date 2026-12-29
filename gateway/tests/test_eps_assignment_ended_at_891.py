@@ -208,7 +208,7 @@ class TestTheInventoryRecordsEverySite:
         join slips back to 'any assignment' without anyone choosing it."""
         undecided = [k for k, v in CONSUMERS_OF_ASSIGNMENT.items() if not v.strip()]
         assert undecided == [], undecided
-        assert len(CONSUMERS_OF_ASSIGNMENT) == 10, sorted(CONSUMERS_OF_ASSIGNMENT)
+        assert len(CONSUMERS_OF_ASSIGNMENT) == 11, sorted(CONSUMERS_OF_ASSIGNMENT)
 
     def test_the_three_AUTHORISATION_sites_are_now_active_only(self):
         """Flipped by #899(b) while it was provably a no-op: `ended_at` was

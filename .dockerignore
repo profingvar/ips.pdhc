@@ -1,0 +1,17 @@
+# QC DEBT-44: never ship secrets, backups or tests into the image.
+.env
+.env.*
+!.env.example
+.env.bak*
+*.bak*
+*.pre*
+tests/
+**/tests/
+.git/
+.pytest_cache/
+**/__pycache__/
+*.py[cod]
+venv/
+.venv/
+logs/
+*.tar.gz

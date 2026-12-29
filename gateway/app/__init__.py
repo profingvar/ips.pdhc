@@ -24,6 +24,14 @@ def create_app(config_name: str | None = None) -> Flask:
     )
     app.config.from_object(config_by_name[config_name])
 
+    # INV-04 (QC DEBT-44): fail closed on an unsafe configuration.
+    from app.config import boot_guard_errors
+    _boot_errors = boot_guard_errors(app.config)
+    if _boot_errors:
+        raise RuntimeError(
+            "eps.pdhc refuses to start (INV-04): " + "; ".join(_boot_errors)
+            + ". Set EPS_ENV=development only on a developer machine.")
+
     # Trust proxy headers from nginx (X-Forwarded-For, X-Forwarded-Proto, etc.)
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 

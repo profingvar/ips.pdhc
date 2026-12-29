@@ -19,6 +19,7 @@ from app.services.fhir_service import (
     search_patients,
 )
 from app.services.ips_generator import generate_ips_bundle
+from app.services import patient_read_scope as scope
 
 bp = Blueprint("fhir_api", __name__, url_prefix="/fhir")
 
@@ -42,6 +43,26 @@ def _operation_outcome(severity: str, code: str, diagnostics: str, status: int =
             "diagnostics": diagnostics,
         }]
     }), status
+
+
+def _scope_refusal():
+    """403 for a narrowly scoped service key (QC DEBT-42), else None."""
+    reason = scope.surface_refusal()
+    if reason:
+        return _operation_outcome("error", "forbidden", reason, 403)
+    return None
+
+
+def _patient_refusal(patient_guid):
+    """403 unless the caller may read this patient (QC DEBT-42)."""
+    refused = _scope_refusal()
+    if refused:
+        return refused
+    if not scope.may_read_patient(patient_guid):
+        return _operation_outcome(
+            "error", "forbidden",
+            "No active clinic assignment gives you access to this patient", 403)
+    return None
 
 
 # ── Capability Statement ─────────────────────────────────────
@@ -73,9 +94,15 @@ def create_patient():
 @bp.route("/Patient/<resource_id>", methods=["GET"])
 @require_auth
 def read_patient(resource_id):
+    refused = _scope_refusal()
+    if refused:
+        return refused
     fhir_res = read_resource("Patient", resource_id)
     if not fhir_res:
         return _operation_outcome("error", "not-found", f"Patient/{resource_id} not found", 404)
+    refused = _patient_refusal(scope.patient_guid_for_fhir_id(resource_id))
+    if refused:
+        return refused
     return jsonify(fhir_res.resource_json)
 
 
@@ -98,13 +125,23 @@ def update_patient(resource_id):
 @bp.route("/Patient", methods=["GET"])
 @require_auth
 def search_patient():
-    """Search patients by identifier, family, given, birthdate."""
+    """Search patients by identifier, family, given, birthdate.
+
+    QC DEBT-42: a professional sees only patients with an active assignment
+    at one of their clinics; a narrowly scoped key is refused."""
+    refused = _scope_refusal()
+    if refused:
+        return refused
     patients = search_patients(
         identifier=request.args.get("identifier"),
         family=request.args.get("family"),
         given=request.args.get("given"),
         birthdate=request.args.get("birthdate"),
     )
+
+    if not scope.is_unrestricted():
+        allowed = {r[0] for r in scope.readable_patient_guids_subquery().all()}
+        patients = [pi for pi in patients if pi.guid in allowed]
 
     # Return as FHIR Bundle searchset
     entries = []
@@ -131,9 +168,15 @@ def search_patient():
 @require_auth
 def ips_operation(resource_id):
     """Generate IPS Bundle for a patient (FHIR $ips operation)."""
+    refused = _scope_refusal()
+    if refused:
+        return refused
     pi = db.session.query(PatientIndex).filter_by(resource_id=resource_id).first()
     if not pi:
         return _operation_outcome("error", "not-found", f"Patient/{resource_id} not found", 404)
+    refused = _patient_refusal(pi.guid)
+    if refused:
+        return refused
 
     mode = request.args.get("mode", "full")
     bundle = generate_ips_bundle(pi, mode=mode)
@@ -205,9 +248,18 @@ def read_clinical_resource(resource_type, resource_id):
     if resource_type not in SUPPORTED_RESOURCE_TYPES:
         return _operation_outcome("error", "not-supported", f"{resource_type} is not supported")
 
+    refused = _scope_refusal()
+    if refused:
+        return refused
     fhir_res = read_resource(resource_type, resource_id)
     if not fhir_res:
         return _operation_outcome("error", "not-found", f"{resource_type}/{resource_id} not found", 404)
+    if resource_type == "Patient":
+        refused = _patient_refusal(scope.patient_guid_for_fhir_id(resource_id))
+    else:
+        refused = _patient_refusal(fhir_res.patient_guid)
+    if refused:
+        return refused
     return jsonify(fhir_res.resource_json)
 
 
@@ -217,10 +269,18 @@ def search_clinical_resource(resource_type):
     if resource_type not in SUPPORTED_RESOURCE_TYPES or resource_type == "Patient":
         return _operation_outcome("error", "not-supported", f"{resource_type} search not supported here")
 
+    refused = _scope_refusal()
+    if refused:
+        return refused
     results = search_resources(
         resource_type,
         patient_id=request.args.get("patient"),
     )
+    if not scope.is_unrestricted():
+        # QC DEBT-42: a professional sees resources of their own patients
+        # only; a resource with no patient link is not shown to them.
+        allowed = {r[0] for r in scope.readable_patient_guids_subquery().all()}
+        results = [r for r in results if r.patient_guid in allowed]
 
     bundle = {
         "resourceType": "Bundle",
