@@ -894,7 +894,7 @@ def require_care_professional(f):
     return decorated
 
 
-def require_auth_or_care_bearer(f):
+def require_auth_or_care_bearer(f=None, *, allow_proxy=False):
     """`require_auth`, except that a care professional's OWN SSO bearer is
     admitted WITHOUT a local eps `users` row (#1050, dashboard's patient
     picker).
@@ -919,6 +919,9 @@ def require_auth_or_care_bearer(f):
     only when no eps users row was found: such an actor has no eps-local
     clinic assignments, so `patient_export` scopes it by its affiliations.
     """
+    if f is None:
+        # Called with options: @require_auth_or_care_bearer(allow_proxy=True).
+        return lambda fn: require_auth_or_care_bearer(fn, allow_proxy=allow_proxy)
     keyed = require_auth(f)
 
     @wraps(f)
@@ -942,6 +945,17 @@ def require_auth_or_care_bearer(f):
         elif blob.get("is_su_admin") or blob.get("user_type") == "professional":
             user = _transient_actor(blob)
             transient = True
+        elif allow_proxy and blob.get("user_type") == "relative":
+            # #890/#1101: admit a next-of-kin proxy, READ-ONLY. The ROUTE must
+            # gate on an active grant via proxy_may_read_patient(); the actor has
+            # no eps row and no affiliations, so its default export scope is
+            # empty and a route that forgets the grant check leaks nothing.
+            if not blob.get("user_guid"):
+                return _auth_error("SSO blob is missing user_guid", 403)
+            user = None
+            transient = True
+            g.proxy_user_guid = blob.get("user_guid")
+            g.actor_type = "proxy"
         else:
             return _auth_error("User not found in local system")
         g.current_user = user
@@ -953,3 +967,45 @@ def require_auth_or_care_bearer(f):
         g.care_bearer_transient = transient
         return f(*args, **kwargs)
     return decorated
+
+
+def proxy_may_read_patient(patient_guid, blob):
+    """True iff ``blob`` is a next-of-kin relative (#890) with an ACTIVE
+    read-as-patient grant (#889) for ``patient_guid``.
+
+    For care-facing reads that take the patient in the URL (the extract,
+    the patientkort) rather than from the token — where
+    :func:`require_patient_or_proxy` does not apply. GET-only by construction
+    (the only verbs these routes expose), and the decision is audited exactly
+    like the patient-portal proxy path, so a proxy read is always
+    distinguishable from the patient's own. Returns False immediately for a
+    non-relative, so a care read never triggers a proxy audit.
+    """
+    if not blob or blob.get("user_type") != "relative":
+        return False
+    proxy_user_guid = blob.get("user_guid")
+    if not proxy_user_guid:
+        return False
+    from app.services.care_access_policy import evaluate_proxy_access
+    from app.models.patient_index import PatientIndex
+    from uuid import UUID as _UUID
+    grants = _proxy_grants_for(proxy_user_guid)
+    try:
+        _pi = PatientIndex.query.filter_by(guid=_UUID(str(patient_guid))).first()
+    except (ValueError, TypeError):
+        _pi = None
+    patient_archived = (_pi is None) or (_pi.archived_at is not None)
+    allowed, _basis, reason = evaluate_proxy_access(
+        patient_guid=str(patient_guid),
+        proxy_user_guid=proxy_user_guid,
+        grants=grants,
+        method="GET",
+        patient_archived=patient_archived,
+    )
+    _audit_proxy_decision(
+        proxy_user_guid=proxy_user_guid,
+        patient_guid=str(patient_guid),
+        allowed=allowed,
+        reason=reason,
+    )
+    return allowed

@@ -258,6 +258,11 @@ def device_body(patient_guid: str, *, text: str, author: dict, code: str | None 
 #: so the ORIGINAL author stays where it was (Flag.author, participant, ...).
 #: icd11.pdhc stamps the same extension on an ended diagnosis.
 ENDED_BY_URL = "urn:pdhc:fhir:extension:ended-by"   # = cdr_condition_derivation.ENDED_BY_URL
+#: #1110: a care-authored MedicationStatement that ends a PATIENT-REPORTED med
+#: names the patient-reported EPS entry it supersedes, so the summary shows ONE
+#: ended row. It is an EXTENSION (cdr_alert_sync._DROP drops identifier, keeps
+#: extensions) so it survives derivation back to the EPS.
+SUPERSEDES_URL = "urn:pdhc:fhir:extension:supersedes-eps"
 
 
 def ended_by_extension(who: dict, when: str) -> dict:

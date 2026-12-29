@@ -2117,3 +2117,10 @@ deployed.
 - gateway/app/services/care_access_policy.py — evaluate_proxy_access gains patient_archived; REASON_PROXY_PATIENT_INACTIVE (archived patient not readable by a proxy).
 - gateway/app/services/auth_service.py — SCOPE_PATIENTS_PROXY_ADMIN; _admit_proxy passes patient_archived (archived/missing patient refused).
 - gateway/tests/test_eps_patient_proxy_invite_1101.py — +cascade/idempotent/scoping + archived-belt tests.
+- gateway/app/services/auth_service.py — #1104: require_auth_or_care_bearer(allow_proxy=True) admits a relative read-only; proxy_may_read_patient() grant check (audited, GET-only).
+- gateway/app/api/patient_extract_routes.py — #1104: extract admits a next-of-kin proxy with an active grant (allow_proxy + proxy_may_read_patient OR).
+- gateway/tests/test_eps_proxy_extract_read.py (new) — #1104: 4 tests (active grant reads; no/revoked/other-patient grant = same 404). Active-grant test proven to fail without the fix.
+- gateway/app/models/patient_proxy_grant.py — #1104: ENDED_BY_CARE = "care" (third revoke party).
+- gateway/app/api/patient_routes.py — #1104: care endpoints on /api/v1/patients gated by _summary_reader_patient — GET /<guid>/proxy-grants (active grants), POST /<guid>/proxy-grants/<g>/revoke (care revoke, role=care), GET /<guid>/proxy-access-log (proxy audit).
+- gateway/app/api/patient_proxy_routes.py — #1104: GET /api/v1/patient/proxy-grants/mine-as-proxy (require_proxy_self) — the relative's own active grants for the patient app (patient_display, care_unit_guid; never the personnummer).
+- gateway/tests/test_eps_care_proxy_1104.py (new) — #1104: 9 tests (care list/revoke/access-log + mine-as-proxy); 4 positive proven to fail without the routes.

@@ -1327,6 +1327,93 @@ def patientkort(guid):
     return jsonify({"patientkort": pk, "version": 1})
 
 
+# ── #1104: care view of next-of-kin (anhörig) read access ───────────────────
+# All three are gated EXACTLY as /patientkort — require_auth_or_care_bearer +
+# _summary_reader_patient (400 / SAME 404 for unknown-or-out-of-scope / 503). A
+# relative, or any professional not affiliated to the patient's unit, gets the
+# same 404 as nobody: empty export scope -> patient not in `exportable`.
+
+@bp.route("/<guid>/proxy-grants", methods=["GET"])
+@require_auth_or_care_bearer
+def care_list_proxy_grants(guid):
+    """Which next-of-kin may READ this patient (active grants only). #1104."""
+    from app.models.patient_proxy_grant import PatientProxyGrant
+    from app.services.audit_service import log_event
+    patient, refused = _summary_reader_patient(guid)
+    if refused is not None:
+        return refused
+    rows = (db.session.query(PatientProxyGrant)
+            .filter(PatientProxyGrant.patient_guid == patient.guid)
+            .order_by(PatientProxyGrant.granted_at.desc()).all())
+    active = [r for r in rows if r.is_active()]
+    log_event("proxy_grants_read", patient_guid=patient.guid,
+              detail={"active": len(active)})
+    db.session.commit()
+    return jsonify({"patient_guid": str(patient.guid), "count": len(active),
+                    "grants": [r.to_dict() for r in active]})
+
+
+@bp.route("/<guid>/proxy-grants/<grant_guid>/revoke", methods=["POST"])
+@require_auth_or_care_bearer
+def care_revoke_proxy_grant(guid, grant_guid):
+    """A professional at the patient's unit withdraws a next-of-kin grant
+    ("dra in för vården"), #1104. Same gate as the read. Idempotent: an
+    already-revoked grant returns 200. revoked_by_role = 'care'."""
+    from app.models.patient_proxy_grant import PatientProxyGrant, ENDED_BY_CARE
+    from app.services.audit_service import log_event
+    patient, refused = _summary_reader_patient(guid)
+    if refused is not None:
+        return refused
+    if not is_uuid(grant_guid):
+        return jsonify({"error": "malformed grant guid"}), 400
+    grant = (db.session.query(PatientProxyGrant)
+             .filter(PatientProxyGrant.guid == uuid.UUID(str(grant_guid)))
+             .first())
+    # A grant for another patient is reported ABSENT, like the patient-facing
+    # revoke, so a caller learns nothing about guids that are not in scope.
+    if grant is None or str(grant.patient_guid) != str(patient.guid):
+        return jsonify({"error": "grant not found"}), 404
+    if grant.revoked_at is not None:
+        return jsonify(grant.to_dict()), 200  # idempotent
+    blob = getattr(g, "bearer_blob", None) or {}
+    actor = blob.get("user_guid")
+    data = request.get_json(silent=True) or {}
+    grant.revoked_at = datetime.now(timezone.utc)
+    grant.revoked_by_user_guid = uuid.UUID(str(actor)) if actor else None
+    grant.revoked_by_role = ENDED_BY_CARE
+    grant.revoked_reason = (data.get("reason") or None)
+    log_event("proxy_grant_revoked", patient_guid=patient.guid,
+              detail={"grant_guid": str(grant.guid), "revoked_by_role": "care",
+                      "proxy_user_guid": str(grant.proxy_user_guid),
+                      "reason": grant.revoked_reason})
+    db.session.commit()
+    return jsonify({"revoked": grant.to_dict()}), 200
+
+
+@bp.route("/<guid>/proxy-access-log", methods=["GET"])
+@require_auth_or_care_bearer
+def care_proxy_access_log(guid):
+    """Who logged in as a next-of-kin and what was read or refused, newest
+    first (#1104, the operator's logging requirement). The eps proxy audit
+    (proxy_access_granted / proxy_access_refused) for this patient. Same gate."""
+    from app.models.audit_log import AuditLog
+    patient, refused = _summary_reader_patient(guid)
+    if refused is not None:
+        return refused
+    try:
+        limit = min(max(int(request.args.get("limit", 100)), 1), 500)
+    except (TypeError, ValueError):
+        limit = 100
+    rows = (db.session.query(AuditLog)
+            .filter(AuditLog.patient_guid == patient.guid)
+            .filter(AuditLog.event_type.in_(
+                ["proxy_access_granted", "proxy_access_refused"]))
+            .order_by(AuditLog.created_at.desc()).limit(limit).all())
+    return jsonify({"patient_guid": str(patient.guid),
+                    "count": len(rows),
+                    "events": [r.to_dict() for r in rows]})
+
+
 @bp.route("/<guid>/conditions/sync-from-cdr", methods=["POST"])
 @require_auth_or_care_bearer
 def conditions_sync_from_cdr(guid):

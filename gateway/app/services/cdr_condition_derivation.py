@@ -125,9 +125,15 @@ def is_cdr_backed(resource: dict) -> bool:
 
 
 def link(resource: dict, cdr_guid: str, cdr_name: str) -> dict:
-    """`resource` with the CDR link added (a copy). Idempotent."""
+    """`resource` with the CDR link added (a copy). Idempotent.
+
+    A register that moved keeps its GUIDs, so an existing link only gets the
+    new CDR's name."""
     out = copy.deepcopy(resource)
     if _ident(out, CDR_IDENTIFIER_SYSTEM) == cdr_guid:
+        for i in out["identifier"]:
+            if i.get("system") == CDR_IDENTIFIER_SYSTEM:
+                i["assigner"] = {"display": cdr_name}
         return out
     ids = [i for i in out.get("identifier") or [] if i.get("system") != CDR_IDENTIFIER_SYSTEM]
     ids.append({"system": CDR_IDENTIFIER_SYSTEM, "value": cdr_guid,
@@ -198,8 +204,8 @@ def plan(cdr_rows: list[dict], current: dict[str, dict]) -> list[tuple]:
 
 def refreshed(current: dict, cdr_row: dict) -> dict:
     """A DERIVED EPS Condition brought up to its CDR row's clinical content
-    (#1070). Only the `_COPY` fields move; the EPS id, identifiers and meta
-    stay. A field the CDR no longer carries is removed (e.g. an abatement
+    (#1070). Only the `_COPY` fields and the CDR's name move; the EPS id,
+    identifiers and meta stay. A field the CDR no longer carries is removed (e.g. an abatement
     withdrawn). Returns a copy."""
     raw = cdr_row["raw_json"]
     out = copy.deepcopy(current)

@@ -54,6 +54,20 @@ def test_a_cdr_row_naming_a_missing_eps_condition_is_an_error_not_a_create():
         der.plan([_cdr_from_eps(ips_id="gone")], {})
 
 
+@pytest.mark.parametrize("row", [_cdr_from_eps(), _cdr_icd11()])
+def test_a_register_that_moved_updates_the_same_entry_and_only_its_cdr_name(row):
+    before = {"e1": _eps()}
+    before.update({rid: js for _, rid, _, js in der.plan([row], before)})
+    (action, rid, _, after), = der.plan([{**row, "cdr": "cdr1"}], before)
+    assert action in ("link", "update")
+    old = before[rid]
+    assert [i["assigner"]["display"] for i in after["identifier"]] == ["cdr1"]
+    assert {k: v for k, v in after.items() if k != "identifier"} == {
+        k: v for k, v in old.items() if k != "identifier"}
+    assert old["identifier"][0]["assigner"]["display"] == "cdr2", "input unchanged"
+    assert der.plan([{**row, "cdr": "cdr1"}], {**before, rid: after}) == []
+
+
 def test_link_does_not_mutate_its_input():
     e = _eps()
     der.link(e, "c1", "cdr2")
