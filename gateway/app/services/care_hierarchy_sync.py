@@ -26,6 +26,7 @@ hypothetical — it was #767 and #780.
 """
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from flask import current_app
@@ -81,11 +82,18 @@ def _sso_get(path, token):
     # platform's patient registry for one admin command is the wrong trade,
     # especially right after #785 pinned every version: a rebuild is also a
     # dependency upgrade.
-    req = urllib.request.Request(base + path, headers={
+    # Only http(s): a mis-set base url such as `file:///…` must not let
+    # urlopen read a local file (ruff S310; T-0005, PDHC-MDR-02 §5.2 cat. 3).
+    # Plain http stays allowed for the internal docker service names.
+    url = base + path
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        raise SsoHierarchyUnavailable(
+            f"sso base url must be http(s), got {base!r}")
+    req = urllib.request.Request(url, headers={  # noqa: S310 -- scheme checked above
         "Accept": "application/json",
         "Authorization": f"Bearer {token}"})
     try:
-        with urllib.request.urlopen(req, timeout=15) as r:
+        with urllib.request.urlopen(req, timeout=15) as r:  # noqa: S310 -- scheme checked above
             if r.status != 200:
                 raise SsoHierarchyUnavailable(
                     f"sso returned {r.status} for {path}")

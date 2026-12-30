@@ -75,3 +75,5 @@
 - 2026-12-03 REMOVED (operator: "Ta bort de tomma SU-delarna också"): correction-request SU parts — revert of 4d2638c 871fed7 6329ec0 9b79d83 ab63bc3: app/__init__.py, app/admin.py, app/api/patient_identity_corrections_routes.py (deleted), app/api/patient_routes.py, app/models/__init__.py, app/models/identity_correction_request.py (deleted), app/services/auth_service.py, app/services/patient_extract.py, templates (_patientkort, base, dashboard, patient_detail, identity_corrections deleted), migrations/add_identity_correction_requests.sql (deleted; the prod table is left, 0 rows), tests
 
 - 2026-12-03 PROD DB: DROP TABLE identity_correction_requests in ips_db (0 rows, no FK; guarded in one transaction). Dump first: ~/backups/predeploy/eps/predrop_icr_20261203T202833Z.pgdump on miserver
+
+- 2026-12-30 T-0005 (PDHC-MDR-02 §5 ruff S): gateway/app/services/care_hierarchy_sync.py, gateway/deploy/smoke_siblings.py — refuse non-http(s) URLs before urlopen (S310); gateway/wsgi.py — dev server binds APP_HOST, default 127.0.0.1 (S104); tests/test_care_hierarchy_sso_url.py — file: base url refused. DEBT-03 PIN audit: no change needed (all literals synthetic)

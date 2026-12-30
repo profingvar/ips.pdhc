@@ -89,3 +89,18 @@ def test_a_configured_url_with_NO_TOKEN_fails_on_the_TOKEN_not_the_url(cfg):
     msg = str(e.value).lower()
     assert "token" in msg
     assert "not configured" not in msg
+
+
+def test_a_NON_HTTP_base_url_is_refused_before_any_open(cfg, monkeypatch):
+    """T-0005 (ruff S310): a mis-set `file:` base url must not let urlopen
+    read a local file. The scheme check runs before any request is built."""
+    import urllib.request
+    from app.services.care_hierarchy_sync import _sso_get
+
+    def _never(*a, **kw):
+        raise AssertionError("urlopen must not be reached")
+    monkeypatch.setattr(urllib.request, "urlopen", _never)
+    cfg["OAUTH_BASE_URL"] = "file:///etc"
+    with pytest.raises(SsoHierarchyUnavailable) as e:
+        _sso_get("/passwd", token="t")
+    assert "http(s)" in str(e.value)

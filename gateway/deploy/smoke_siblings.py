@@ -110,10 +110,14 @@ def _get(url, headers=None, timeout=10):
     its requirements.txt and `care_hierarchy_sync` says why. A smoke that
     imported one would be testing a stack the service does not have."""
     import urllib.error
+    import urllib.parse
     import urllib.request
-    req = urllib.request.Request(url, headers=headers or {})
+    # Only http(s), so a mis-set url cannot read a local `file:` (ruff S310).
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        raise ValueError(f"refusing non-http(s) url: {url!r}")
+    req = urllib.request.Request(url, headers=headers or {})  # noqa: S310 -- scheme checked above
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 -- scheme checked above
             return r.status, r.read(2048)
     except urllib.error.HTTPError as e:
         return e.code, e.read(2048)
