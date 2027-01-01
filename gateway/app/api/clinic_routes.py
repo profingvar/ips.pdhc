@@ -415,10 +415,18 @@ def create_clinic_patient(guid):
                      "the resource probably lacks the required fields (name).",
         }), 400
 
-    db.session.add(PatientClinicAssignment(
-        patient_guid=pi.guid,
-        clinic_guid=clinic.guid,
-    ))
+    existing_asg = (
+        PatientClinicAssignment.active_only(
+            db.session.query(PatientClinicAssignment)
+            .filter_by(patient_guid=pi.guid, clinic_guid=clinic.guid)
+        )
+        .first()
+    )
+    if existing_asg is None:
+        db.session.add(PatientClinicAssignment(
+            patient_guid=pi.guid,
+            clinic_guid=clinic.guid,
+        ))
     # #901a: the assignment is a state fact, so the projection is
     # re-derived here too. `_sync_patient_index` covers Patient
     # writes; it does not see an assignment added afterwards.
